@@ -249,3 +249,48 @@ attempted. Before integrating, validate the actual host callback using an
 authorized test setup, retain native permission enforcement, and validate
 tool/session lifecycle and cross-window isolation. Keep the single
 V1.3.0 release gate. No Mac or daily installation changes.
+
+## Restricted ACP to shared host router: parallel live experiment
+
+Run: node --experimental-strip-types scripts/probe-host-agent-policy-live.mjs --parallel-routed
+
+Two independent official signed-in ACP processes use separate disposable
+bootstrap and task projects, each with a custom restricted main agent,
+one eager read-only MCP fixture, and a unique endpoint bound to the
+originating synthetic host session. Both route through the same
+HostToolRouter instance and existing native read/approval lifecycle
+prototype. The host executor and host authorization are simulated, not
+actual Cursor. All non-fixture permission requests are cancelled; no
+arbitrary file or command tool is exposed.
+
+2026-11-28 Windows, agy 1.5.18:
+- Both custom identities matched. Both built-in reads returned
+  UNAVAILABLE with zero tool calls or permission requests.
+- Each eager MCP server started once, listed tools once, invoked one
+  tool after one explicit upstream allow_once, and routed to exactly
+  one synthetic native executor after one synthetic host approval.
+- Each native lifecycle emitted start and completion with the same
+  call ID and canonical fixture path.
+- First run: both model replies contained their correct editor sentinel
+  but failed the exact-text-only assertion. No disk sentinel appeared.
+- Second run: both routed fixture checks passed, including explicit
+  cross-session checks for the other editor/disk sentinel. Neither
+  reply was strictly equal to its editor sentinel. Semantic isolation
+  passes; exact-text output remains unpassed. Do not conflate these.
+- The experiment uses one ACP process per binding, not a proof of
+  multiplexing arbitrary sessions through one production ACP process.
+
+Cursor's published extension API reference
+(https://prod.cursor.com/docs/extension-api, checked 2026-11-28)
+documents registration of MCP servers and plugin paths. It does not
+document a callable native executor/approval API for an originating
+Agent conversation. This does not establish absence of all internal
+interfaces. The earlier live test patch was blocked by the execution
+environment and has not been retried or circumvented.
+
+Release gate remains closed: the restricted provider/host router
+experiment is not production integration; real Cursor native execution,
+approval, edit, terminal, Diff/undo, and full IDE/Agents concurrent
+acceptance are outstanding. Retain the development branch and existing
+stable release. Do not represent the synthetic fixture as released
+native functionality. No daily Cursor, user project, or Mac changes.
