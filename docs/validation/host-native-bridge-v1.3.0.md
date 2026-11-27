@@ -67,6 +67,38 @@ Automated typecheck, 82 tests and build passed before the documentation
 update. The native reader tests use synthetic native resource accessors,
 not actual Cursor runtime execution.
 
+## Session-bound host router and routed MCP validation
+
+Added src/core/HostToolRouter.ts as a small host-independent routing layer.
+Each active turn binds exactly one run, host conversation, ACP session,
+verified local workspace and native read capability. The router requires
+explicit host authorization, resolves existing regular files inside the
+originating roots, rechecks the path after authorization, rejects duplicate
+tool calls, and discards late results after cancellation or closure. It
+does not implement file reading and does not silently fall back. Filesystem
+path checks are not an OS sandbox and do not eliminate all filesystem races.
+
+Five synthetic tests cover concurrent A/B native executors, incorrect
+session and cross-root access, duplicate calls, denial, cancellation,
+remote scope, and symlink/path substitution. Full check: 87 tests,
+TypeScript and build passed on Windows.
+
+Run: node --experimental-strip-types scripts/probe-host-read-live.mjs --routed-mcp
+
+The real signed-in ACP agent invoked the session-scoped MCP fixture,
+which forwarded a fixed synthetic read request to HostToolRouter and
+the Cursor adapter prototype. The native executor is simulated; the
+fixture does not expose a general filesystem or command tool.
+
+Observed: one ACP permission request, one allow_once, one MCP invocation,
+one host test authorization, one routed native executor call, zero ACP
+read callbacks, exact editor sentinel returned, disk sentinel not returned.
+
+This proves the routed protocol/adapter boundary with a real ACP turn,
+not real Cursor editor-buffer access, native approval UI, or automatic
+replacement of upstream built-in tools. Neither the router nor the native
+read capability is enabled in the production gateway/renderer.
+
 ## Next acceptance gate
 
 The attempted installation of temporary live native-read instrumentation on
