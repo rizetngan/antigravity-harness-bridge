@@ -207,3 +207,45 @@ unverified; no alternate patch installation attempted. Do not publish
 V1.3.0 until the actual native host executor/approval and upstream
 tool routing have been established. No Mac or daily installation
 modifications in this round.
+
+
+## Eager MCP under the restricted main agent
+
+Official documentation, checked 2026-11-28:
+- https://antigravity.google/docs/mcp/ (tool loading, eager configuration)
+- https://antigravity.google/docs/subagents?tab=cli (agent mcpServers)
+- https://antigravity.google/docs/build-plugins (built-in tool allowlist)
+
+On-demand MCP discovery normally uses the built-in schema-reading and
+call_mcp_tool path; eager tools are declared directly to the model.
+This is a plausible explanation of the earlier negative tests, not a
+proof of the internal cause. On actual Windows agy 1.5.18:
+
+- --workspace-eager: temporary .agents/mcp_config.json with one enabled
+  eager tool and inheritMcp=true. Custom identity matched; built-in read
+  unavailable with zero calls; server started once, tools/list once,
+  one permission request/allow_once, one MCP call, exact editor sentinel.
+- --agent-eager: same eager configuration declared directly in agent.md
+  mcpServers, inheritMcp=false, no workspace MCP config or session MCP
+  list. Same successful counts and exact editor sentinel.
+- --agent-eager --separate-project: initial nested-project experiment
+  made one authorized MCP call but final reply was not the exact sentinel.
+  The final, stricter sibling-directory experiment uses a disposable
+  bootstrap project containing agent.md and a separate disposable task
+  Git project without agent config. Custom identity matched, built-in
+  read returned UNAVAILABLE with zero calls, server started once,
+  tools/list once, one permission request/allow_once, one MCP call,
+  exact editor sentinel returned and no disk sentinel in reply.
+
+The direct agent declaration in a separate bootstrap directory is the
+preferred experimental design. It does not need to write agent/MCP
+configuration into the task project or user global configuration.
+Do not use inheritMcp=true in production merely to expose bridge tools.
+These results establish only the synthetic read tool path and observed
+built-in read restriction; they do not certify all tools or model
+variants, session reloading, concurrent routing, real Cursor native
+execution or permission UI. No production integration or host patch was
+attempted. Before integrating, validate the actual host callback using an
+authorized test setup, retain native permission enforcement, and validate
+tool/session lifecycle and cross-window isolation. Keep the single
+V1.3.0 release gate. No Mac or daily installation changes.
