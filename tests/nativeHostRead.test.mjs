@@ -39,3 +39,14 @@ test("native denial, non-text result, and truncation never fall back to disk",as
  }
  turn.abortController.abort();await assert.rejects(read({path:"E:/Synthetic/a",toolCallId:"a"}),/cancelled/);
 });
+
+test("native redaction and request-scoped cancellation never leak a result",async()=>{
+ const {turn,executor}=fixture();
+ const read=nativeReadCapability(turn,ReadArgs);
+ const req={path:"E:/Synthetic/a",toolCallId:"a"};
+ executor.execute=async()=>({result:{case:"success",value:{output:{case:"content",value:"REDACTED"},redacted:true}}});
+ await assert.rejects(read(req),/denied, unavailable or incomplete/);
+ const controller=new AbortController();
+ executor.execute=async()=>{controller.abort();return {result:{case:"success",value:{output:{case:"content",value:"LATE"}}}}};
+ await assert.rejects(read(req,controller.signal),/cancelled/);
+});

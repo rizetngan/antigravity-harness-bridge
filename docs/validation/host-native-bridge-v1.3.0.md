@@ -116,3 +116,31 @@ expose that limitation and do not promise a pure model provider.
 
 Existing candidate code and V1.2.4 branch remain the fallback development
 baseline. No new production release.
+
+## Cursor native approval lifecycle
+
+Read-only inspection of the Windows Desktop and Glass 3.32.4 Workbench
+confirmed the native ReadArgs, ReadResult, ReadToolCall and
+ToolCallStarted/CompletedUpdate message shapes. The native read executor
+checks Cursor Ignore/admin-block, consults editor models and text file
+encoding, and delegates when necessary. The native decisions service
+requires an existing tool-call bubble of READ_FILE/READ_FILE_V2 with the
+same tool call ID. Generic MCP event mapping in runAdapter.ts is not a
+native read approval route.
+
+Added an experimental Cursor-specific lifecycle helper, requiring a
+caller-supplied, verified native approval callback. It emits the read
+card before requesting approval, executes only following approval, and
+settles the same call ID with success or a sanitized error. It rejects
+cancellation and does not downgrade a denial to a disk read. The native
+read helper also rejects redacted/truncated results and observes
+request-scoped cancellation. These are mocked lifecycle tests, not
+confirmation that a live Cursor approval card is reachable through the
+current Bridge strategy.
+
+No changes to production event mapping, permissions, tool execution,
+installed Cursor resources or Mac. The previously blocked live probe
+remains an acceptance blocker; no alternate installation was attempted.
+Next gate: obtain an authorized isolated host test of actual native
+interaction, verify approval callback binding and card lifecycle in
+Desktop/Glass, and only then enable routing in the normal runtime.
