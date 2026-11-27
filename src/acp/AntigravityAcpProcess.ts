@@ -13,6 +13,7 @@ import type {
   ContentBlock,
   InitializeResponse,
   NewSessionResponse,
+  McpServer,
   SessionNotification,
 } from "@agentclientprotocol/sdk";
 
@@ -177,20 +178,20 @@ export class AntigravityAcpProcess {
     }
   }
 
-  async createSession(cwd: string, roots: readonly string[] = []): Promise<AntigravityNewSessionResponse> {
+  async createSession(cwd: string, roots: readonly string[] = [], mcpServers: readonly McpServer[] = []): Promise<AntigravityNewSessionResponse> {
     const response = await this.requireConnection().agent.request("session/new", {
       cwd,
-      mcpServers: [],
+      mcpServers: [...mcpServers],
     }) as AntigravityNewSessionResponse;
     this.clientHandlers?.registerSession?.(response.sessionId, roots);
     return response;
   }
 
-  async loadSession(sessionId: string, cwd: string, roots: readonly string[] = []) {
+  async loadSession(sessionId: string, cwd: string, roots: readonly string[] = [], mcpServers: readonly McpServer[] = []) {
     const response = await this.requireConnection().agent.request("session/load", {
       sessionId,
       cwd,
-      mcpServers: [],
+      mcpServers: [...mcpServers],
     });
     this.clientHandlers?.registerSession?.(sessionId, roots);
     return response;

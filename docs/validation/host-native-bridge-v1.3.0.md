@@ -1,0 +1,86 @@
+# V1.3.0 host-native bridge: capability validation
+
+Development branch: feat/host-native-bridge-v1.3.0, based on bdfc5ab.
+Single release target V1.3.0. No release or changes to the daily installation.
+Windows only. macOS is not accessed during this milestone.
+
+## Confirmed runtime boundary
+
+Antigravity CLI 1.5.18 negotiates ACP protocol 1. The existing bridge routes
+the full Agent turn to ACP, not a raw model API. A native host tool adapter
+cannot assume that ACP built-in tools invoke ACP client callbacks.
+
+### Read callback experiment
+
+Run: node --experimental-strip-types scripts/probe-host-read-live.mjs
+
+A temporary project contains a randomized disk sentinel. A registered
+fs/read_text_file callback returns a different synthetic editor sentinel.
+The real ACP Agent was asked to read the file without shell or writes.
+
+Observed: clientReadCallbacks=0; permissionRequests=0; disk sentinel returned.
+The native client callback was not selected in this test. Do not infer that
+all tools or all models always behave this way.
+
+### Session-scoped MCP experiment
+
+Run: node --experimental-strip-types scripts/probe-host-read-live.mjs --mcp
+
+An isolated stdio MCP fixture exports only read_editor_buffer (no arguments,
+no workspace filesystem or command tools). The ACP session receives it via
+mcpServers. The first attempt cancelled the permission request and the
+tool did not execute. A second experiment explicitly authorized the single
+synthetic read, leaving every other tool and subsequent permission denied.
+
+Observed: one permission request, one allow_once, one MCP tool invocation,
+zero ACP read callbacks, synthetic editor sentinel returned, disk sentinel
+not returned. This establishes the official MCP tool path and preserves its
+permission boundary. It does not establish automatic replacement of the
+upstream built-in tools.
+
+Two early probe attempts using the same catalogue and task cwd returned
+"Failed to start Antigravity conversation"; separate disposable catalogue
+and task directories worked. Cause of the earlier provider error is not
+established. No claim that Git is required.
+
+## Native Cursor reader
+
+Read-only inspection of both existing Workbench bundles and the Glass
+resource provider identified the stable resource name read-executor and
+agent.v1.ReadArgs. Cursor's native read executor consults current editor
+models, text file encoding, and Cursor Ignore/admin block state.
+
+Implemented a capability prototype in src/hosts/cursor/nativeRead.mjs:
+bind to the originating resource accessor, require explicit local workspace,
+unique resource and message type; use the native context; reject native
+denial, non-text, truncation, or cancellation. The caller must independently
+authorize/canonicalize the path. The helper is not yet wired to the production
+renderer or gateway. No native write, terminal, approval, undo or MCP
+inheritance claims.
+
+The compatibility adapter now discovers optional ReadArgs only when unique;
+its absence/ambiguity cannot block existing model and turn integration.
+The ACP wrapper accepts an optional explicitly supplied session MCP list,
+defaulting to the previous empty list. No user MCP config is copied.
+
+Automated typecheck, 82 tests and build passed before the documentation
+update. The native reader tests use synthetic native resource accessors,
+not actual Cursor runtime execution.
+
+## Next acceptance gate
+
+The attempted installation of temporary live native-read instrumentation on
+the isolated copy was blocked by the execution environment. No live probe
+patch was applied. The actual Cursor unsaved buffer and permission behaviors
+remain unverified. Do not label this feature complete or enable the new
+adapter in the normal runtime.
+
+Before production integration, prove native read in actual IDE and Glass
+synthetic projects, then bind the MCP/ACP tool request to the same active
+originating native session with cancellation and authorization. Validate
+real native approvals before any write/terminal delegation. Confirm upstream
+built-in-tool control using supported official mechanisms; if unavailable,
+expose that limitation and do not promise a pure model provider.
+
+Existing candidate code and V1.2.4 branch remain the fallback development
+baseline. No new production release.

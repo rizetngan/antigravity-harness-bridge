@@ -237,7 +237,11 @@ export function patchSource(
 
   const strategies = [...source.matchAll(STRATEGY)];
   if (strategies.length > 1) throw new Error("Cursor turn execution strategy is ambiguous.");
-  const nativeTypes = strategies.length ? [...NATIVE_TYPES, "AgentServerMessage"] : NATIVE_TYPES;
+  const nativeTypes = strategies.length ? [...NATIVE_TYPES, "AgentServerMessage"] : [...NATIVE_TYPES];
+  // An optional native host capability must not prevent the existing model
+  // and turn route from working on a host that does not expose that type.
+  const optionalReadArgs = [...source.matchAll(/([\w$]+)=([\w$]+)\.makeMessageType\("agent\.v1\.ReadArgs"/g)];
+  if (optionalReadArgs.length === 1) nativeTypes.push("ReadArgs");
   const typeCases = nativeTypes.map((type) => {
     const pattern = new RegExp('([\\w$]+)=([\\w$]+)\\.makeMessageType\\("agent\\.v1\\.' + type + '"', "g");
     const found = [...source.matchAll(pattern)];

@@ -328,3 +328,12 @@ test("diagnose mixed embedded renderer revisions without changing host compatibi
   assert.equal((await compat.runtimeRevisions()).outdated,false);
  }finally{rmSync(root,{recursive:true,force:true});}
 });
+
+test("optional native read type is registered only at a unique structural seam",()=>{
+ const config={url:"http://127.0.0.1:28743",token:"test"};
+ const type='Read=wire.makeMessageType("agent.v1.ReadArgs");';
+ assert.match(patchSource(source+type,renderer,config),/case "ReadArgs":return Read;/);
+ assert.doesNotMatch(patchSource(source,renderer,config),/case "ReadArgs":/);
+ assert.doesNotMatch(patchSource(source+type+type,renderer,config),/case "ReadArgs":/);
+ assert.doesNotMatch(patchSource(source,renderer,config),/case "ReadArgs":/);
+});

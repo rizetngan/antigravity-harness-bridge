@@ -4,7 +4,7 @@
 Expose the models available to the signed-in Antigravity CLI account in Cursor's native model picker, while preserving the Cursor conversation as the visible conversation.
 
 ## Platform
-- Primary target: macOS Apple Silicon.
+- Supported targets: Windows and macOS Apple Silicon. V1.3.0 development and acceptance are Windows-first; do not access or modify Mac during this milestone.
 - Initial compatibility target: Cursor 3.28.7, Antigravity IDE 2.35.2, Antigravity CLI 1.5.17.
 - Keep Kiro Bridge as a separate product and repository.
 
@@ -13,7 +13,7 @@ Expose the models available to the signed-in Antigravity CLI account in Cursor's
 - Use the stable ACP v1 TypeScript SDK unless a tested capability requires otherwise.
 - Discover models and session options dynamically from ACP. Never hardcode a model catalogue.
 - Cursor remains the conversation shell and transcript owner. Inherit its current native execution context and project selection; never use the gateway-owning window as a session directory source. Do not build separate project/worktree management.
-- Antigravity ACP owns execution, tool orchestration, permissions, and its own session.
+- Antigravity ACP owns model inference, upstream Agent orchestration, and its own session. The V1.3.0 goal is a thin Host Adapter that delegates supported tool operations to the originating native host session. Preserve both upstream and host authorization and do not claim that an ACP built-in tool is host-native. Only replace existing compatibility handlers after actual host and upstream acceptance; never silently fall back after native denial or cancellation.
 - Map ACP updates into Cursor's native conversation events where the private API permits.
 
 ## Context and privacy
@@ -34,7 +34,7 @@ Expose the models available to the signed-in Antigravity CLI account in Cursor's
 
 ## Engineering
 - Prefer small modules and existing mature libraries.
-- Keep ACP protocol handling separate from Cursor compatibility code.
+- Keep ACP protocol handling separate from Cursor compatibility code. Add only proven host-independent interfaces; avoid speculative host adapters or extra UI. V1.2.4 is an internal baseline, not a separate publication; deliver one accepted V1.3.0 release.
 - Every model, session, context, and patch path needs automated tests.
 - No silent fallback to a Cursor-billed model.
 - No model fallback when an Antigravity model is unavailable; show a visible error.
