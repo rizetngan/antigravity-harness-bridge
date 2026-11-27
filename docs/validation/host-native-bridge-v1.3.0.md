@@ -144,3 +144,66 @@ remains an acceptance blocker; no alternate installation was attempted.
 Next gate: obtain an authorized isolated host test of actual native
 interaction, verify approval callback binding and card lifecycle in
 Desktop/Glass, and only then enable routing in the normal runtime.
+
+
+## Windows Glass baseline and official custom-agent policy experiment
+
+2026-11-28, Windows, existing isolated Cursor 3.32.4 candidate
+(Renderer 18, V1.2.4 internal baseline). The standalone Cursor Agents
+window selected Project A / This PC and Gemini 4 Hydrogen Low
+(Antigravity), then sent a native read-only chat prompt. The visible
+reply returned the exact synthetic CURSOR_NATIVE_A sentinel, with the
+native transcript reporting 2 seconds. This establishes the baseline
+Glass conversation and local project read. It does not establish the
+new native executor, approval lifecycle, or independent A/B concurrent
+execution. Opening Project B did not yield a confirmed usable second
+IDE window during this run. Project B UI routing remains unverified.
+
+Google documentation:
+- https://antigravity.google/docs/ide/extensions/acp/
+- https://antigravity.google/docs/cli/commands/agents
+- https://antigravity.google/docs/build-plugins/
+- https://antigravity.google/docs/subagents?tab=cli
+
+The installed CLI 1.5.18 exposes the official --agent flag. The
+documentation describes custom main agents and a built-in tool
+allowlist, and controls for inherited MCP/customizations. Do not
+assume that a custom main agent automatically exposes ACP session MCP.
+
+Run the disposable read-only fixture:
+- node --experimental-strip-types scripts/probe-host-agent-policy-live.mjs
+- node --experimental-strip-types scripts/probe-host-agent-policy-live.mjs --mcp
+- node --experimental-strip-types scripts/probe-host-agent-policy-live.mjs --mcp --inherit-mcp
+
+Each experiment uses a unique temporary Git project and workspace-local
+agent.md, tools=[send_message], commandExecutionPolicy=off,
+inheritCustomizations=false, and the normal official signed-in ACP
+process. No user global configuration changes. Only synthetic data and
+the explicitly identified single fixture read may receive allow_once;
+all other permission requests are cancelled. No shell/write capability
+is supplied by the ACP client. No raw token or private data is logged.
+
+Observed on actual ACP:
+- Local CLI agents listing gave no discovery output in two attempts,
+  but direct ACP --agent selection did load the custom instruction
+  in all three real runs (random identity marker matched).
+- With no MCP: requesting built-in file read returned UNAVAILABLE;
+  zero tool calls, zero permission requests, no disk sentinel.
+- With an explicit ACP session MCP server and inheritMcp=false:
+  custom identity matched, built-in read returned UNAVAILABLE,
+  MCP tool calls=0, approvals=0, editor sentinel not returned.
+- With the same explicit MCP server and inheritMcp=true: same
+  negative MCP result and no disk sentinel.
+- These experiments are behavioral evidence for the selected fixture
+  only, not proof of universal tool enforcement. The current custom
+  agent configuration does not demonstrate the required combined
+  native-tool route.
+
+Retain the existing baseline runtime and the separately tested router.
+Investigate supported custom-agent MCP declarations and exact tool
+selection semantics before enabling any restricted agent in production.
+The previously blocked live Cursor native-read instrumentation is still
+unverified; no alternate patch installation attempted. Do not publish
+V1.3.0 until the actual native host executor/approval and upstream
+tool routing have been established. No Mac or daily installation
+modifications in this round.
