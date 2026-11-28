@@ -1,0 +1,77 @@
+name: Build and publish VSIX
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout tagged source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify source
+        run: npm run check
+
+      - name: Build VSIX and calculate digest
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if ($tag -notmatch '^v(?<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$') {
+            throw "Unexpected release tag: $tag"
+          }
+          $version = $Matches.version
+          $manifest = Get-Content package.json -Raw | ConvertFrom-Json
+          if ($manifest.version -ne $version) {
+            throw "Tag version $version does not match package.json version $($manifest.version)"
+          }
+          npm run package:vsix
+          if ($LASTEXITCODE -ne 0) { throw "VSIX packaging failed" }
+          $path = "releases/antigravity-cursor-$version.vsix"
+          if (-not (Test-Path $path)) { throw "VSIX not found: $path" }
+          $digest = (Get-FileHash $path -Algorithm SHA256).Hash.ToLowerInvariant()
+          $size = (Get-Item $path).Length
+          "VSIX_PATH=$path" >> $env:GITHUB_ENV
+          "VSIX_SHA256=$digest" >> $env:GITHUB_ENV
+          "VSIX_SIZE=$size" >> $env:GITHUB_ENV
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Antigravity for Cursor ${{ github.ref_name }}
+          draft: false
+          prerelease: false
+          fail_on_unmatched_files: true
+          files: ${{ env.VSIX_PATH }}
+          body: |
+            Make Google Antigravity the model engine behind Cursor's native Agent workflow.
+
+            - Native multimodal image input through official ACP image content blocks.
+            - Native Cursor model picker with Antigravity source badge and prioritized available Gemini 4 families.
+            - Native file, search and terminal execution with Cursor Diff review and approvals.
+            - One-click Restart Cursor after enablement and restore on Windows and macOS.
+            - Cursor 3.28.7 / 3.32.4 structural compatibility improvements.
+
+            Verification: TypeScript, 107 automated tests, build and VSIX packaging run in this workflow. The repository contains the detailed V1.4.0 validation record.
+
+            VSIX size: ${{ env.VSIX_SIZE }} bytes
+            SHA-256: ${{ env.VSIX_SHA256 }}
