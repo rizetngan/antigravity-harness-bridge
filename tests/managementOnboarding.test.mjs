@@ -31,6 +31,6 @@ test("broken CLI and required login have distinct recovery actions",()=>{
  const t=fixture();t.render({cli:{status:"error",detail:"检测失败"}});
  assert.equal(t.get("mainAction").textContent,"重新检测 CLI");assert.equal(t.get("notice").textContent,"检测失败");
  t.render({cli:{status:"ready"},running:true,error:"login"});assert.equal(t.get("mainAction").textContent,"登录 Antigravity");
- t.render({cli:{status:"ready"},patch:"enabled",reload:true});assert.equal(t.get("mainAction").textContent,"退出 Cursor");
+ t.render({cli:{status:"ready"},patch:"enabled",reload:true});assert.equal(t.get("mainAction").textContent,"重启 Cursor");
  t.render({cli:{status:"ready"},patch:"enabled",running:true,connected:true});assert.equal(t.get("mainAction").hidden,true);assert.equal(t.get("switch").attrs["aria-checked"],"true");
 });

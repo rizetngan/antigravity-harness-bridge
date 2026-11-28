@@ -1,5 +1,13 @@
 import type { AntigravityCatalogue, AntigravityModelFamily } from "../acp/AntigravityAcpProcess.js";
 
+export const preferredModelKeys = ["gemini4neon", "gemini4carbon", "gemini4argon", "gemini4hydrogen"];
+
+function modelPriority(model: { id: string; name: string }): number {
+  const keys = [model.id, model.name].map(value => value.toLowerCase().replace(/[^a-z0-9]/g, ""));
+  const index = preferredModelKeys.findIndex(key => keys.includes(key));
+  return index < 0 ? preferredModelKeys.length : index;
+}
+
 export interface CursorModelVariant {
   id: string;
   label: string;
@@ -24,9 +32,9 @@ export function buildCursorModelDefinitions(
   catalogue: AntigravityCatalogue,
 ): CursorModelDefinition[] {
   const supportsPlanMode = catalogue.modeOptions.includes("plan");
-  return catalogue.modelFamilies.map((family) =>
-    toCursorModelDefinition(family, supportsPlanMode),
-  );
+  return catalogue.modelFamilies
+    .map(family => toCursorModelDefinition(family, supportsPlanMode))
+    .sort((left, right) => modelPriority(left) - modelPriority(right));
 }
 
 function toCursorModelDefinition(

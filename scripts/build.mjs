@@ -11,11 +11,9 @@ await build({
   outfile: "dist/extension.cjs",
 });
 await copyFile("src/renderer/renderer.js", "dist/renderer.js");
-await build({
-  entryPoints: ["scripts/installer.mjs"],
-  bundle: true,
-  platform: "node",
-  format: "cjs",
-  outfile: "dist/installer.cjs",
-});
-console.log("Copied the Workbench renderer bridge and built the privileged installer helper.");
+await copyFile("src/acp/hostToolMcpServer.mjs", "dist/host-tool-mcp.mjs");
+await Promise.all([
+  build({ entryPoints: ["scripts/installer.mjs"], bundle: true, platform: "node", format: "cjs", outfile: "dist/installer.cjs" }),
+  build({ entryPoints: ["scripts/restart-cursor.mjs"], bundle: true, platform: "node", format: "esm", outfile: "dist/restart-cursor.mjs" }),
+]);
+console.log("Built the Workbench renderer bridge, installer and restart helper.");

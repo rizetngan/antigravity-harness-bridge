@@ -44,26 +44,20 @@ SHA-256: see the release asset digest for optional verification.
 
 ### Native model and reasoning-depth selection
 
-Choose models inside Cursor's own picker. Labels such as `Gemini 4 Hydrogen·Antigravity` make the provider explicit; native thinking-depth controls expose only the options supported by the model.
+Choose models inside Cursor's own picker. The V1.3.0 candidate shows clean model names with a native **Antigravity** badge on supported pickers. Cursor's thinking-depth controls show the options supported by each model.
 
 The catalogue is discovered dynamically through ACP. The test account exposed 11 model families and 27 model/effort variants in V1.2.0; actual availability depends on the account and service.
 
-### One switch, two provider modes
-
-<p align="center">
-<img src="docs/images/macos-native-picker.png" width="48%" alt="Antigravity-only models after starting the service">
-<img src="docs/images/macos-cursor-picker.png" width="48%" alt="Native Cursor models restored after stopping the service">
-<br><sub>Left: service started. Right: service stopped. Actual cropped menus.</sub>
-</p>
+### Model selection in the V1.3.0 candidate
 
 | Action | Result |
 | --- | --- |
-| Start Service | Show only Antigravity models |
-| Stop Service | Stop ACP and restore Cursor's original model directory |
-| Temporary disconnect | Keep Antigravity mode; do not silently fall back to Cursor-billed models |
+| Start Service | Show Antigravity first in the picker alongside Cursor models and Auto |
+| Stop Service | Stop ACP and hide the Antigravity models. Cursor models and Auto remain available |
+| Connection unavailable | A turn still assigned to Antigravity reports an error. Native Cursor turns use the Cursor route |
 | Restore Cursor | Restore original Workbench resources and remove the integration |
 
-Daily switching does not restart Cursor or delete existing conversations. If a conversation still points to an unavailable model after a provider change, explicitly select an available model before sending another message.
+Choose the provider by selecting a model in the conversation. Starting and stopping Antigravity does not change the selected model. On Windows Cursor `3.32.4` (IDE and Agents/Glass windows), the V1.3.0 candidate has also passed live acceptance for **Cursor-native tool execution and approvals** over official `agy acp` (live unsaved editor buffer reads, `.cursorignore` enforcement, native inline Diff + `Undo / Keep / Review`, native terminal `Pending approval` Allow & `Skip`, `ls`, `grep`, and exact SHA-256 `Restore Cursor`). macOS regression is pending. The stable V1.2.3 download still uses service controls to switch model lists. [V1.3.0 validation record](docs/validation/host-native-bridge-v1.3.0.md)
 
 ### Real native Agent conversations
 
@@ -162,8 +156,8 @@ Default locations: macOS `~/.local/bin/agy`; Windows `%LOCALAPPDATA%\agy\bin\agy
 1. Download and install the VSIX; for an existing integration, follow the upgrade instructions below first.
 2. Open the Antigravity panel; choose Install and Connect if the CLI is missing. Complete official Antigravity sign-in when requested.
 3. Open **Antigravity** from the status bar and select **Enable Native Models**.
-4. Confirm any required system permission, then fully quit and reopen Cursor.
-5. Start Service and select a model and thinking depth in Cursor's native picker. Stop Service to return to native Cursor models.
+4. Confirm any required system permission, then choose **Restart Cursor** in V1.3.0. For earlier versions, quit and reopen Cursor.
+5. Start Service and select an Antigravity model and thinking depth in Cursor's native picker. In the V1.3.0 candidate, select a Cursor model or Auto directly from the same picker. For stable V1.2.3, use Stop Service to switch back to the Cursor model list.
 
 **Upgrading:** restore the previous Workbench integration first, install the new VSIX, re-enable native models, then fully quit and reopen Cursor. Preserve your existing conversations and settings.
 
@@ -213,7 +207,7 @@ https://github.com/rizetngan/antigravity-harness-bridge
 3. Check for an existing Workbench integration. Restore the previous integration before upgrading; preserve conversations and settings. Do not interrupt an active task.
 4. Install the VSIX and open the Antigravity panel. Explain the opt-in Workbench patch and backup before enabling it. Let me confirm any OS authorization; do not bypass security.
 5. Fully quit and reopen Cursor. Let me complete official Antigravity sign-in if needed.
-6. Verify Start Service shows only Antigravity models, Stop Service restores native Cursor models, and a no-tool test message uses an account-available model and effort through ACP.
+6. Verify the model picker behavior for the installed version. Send a no-tool test message with an account-available Antigravity model and effort to confirm that it uses ACP.
 7. Report the installed version, checksum, real test result and any manual authorization steps.
 ```
 
@@ -223,7 +217,8 @@ https://github.com/rizetngan/antigravity-harness-bridge
 | --- | --- |
 | Desktop app installed but agy is missing | Check the official default binary location; if absent, install the CLI in step 1 and verify `agy acp --help` |
 | Models do not appear | Check service/account status, refresh the catalogue, and fully restart Cursor after initial integration |
-| Temporarily return to Cursor models | Stop Service |
+| Cursor Free shows "Upgrade to unlock more models" | The adapter does not bypass Cursor's picker policies. Cursor natively allows selecting third-party/BYOK models when its official **OpenAI API Key** toggle (`Settings → Models → API Keys → OpenAI API Key`) is enabled |
+| Use a Cursor model | Select it directly in V1.3.0. In V1.2.3, stop the service first |
 | Model is present but requests fail | Reconnect and verify that ACP still exposes the selected model |
 | Updating Cursor or removing the extension | Restore Cursor first, then fully quit and reopen |
 | Cursor cannot launch | Close it and run the standalone recovery launcher; Node.js 22+ must be on PATH |
@@ -239,7 +234,7 @@ Recovery uses the original backed-up resources and recorded hashes. Keep these b
 
 <p align="center"><img src="docs/images/current-cursor-flow.jpg" width="96%" alt="Current Cursor adapter and official Antigravity ACP architecture"><br><sub>Current Cursor adapter architecture.</sub></p>
 
-Antigravity owns execution, tools, permissions and account access. Cursor owns the host interaction and visible transcript. The local bridge handles discovery, session mapping, event conversion and service lifecycle.
+Antigravity ACP owns account access, inference and Agent orchestration. Cursor owns the visible transcript and its own execution policies. The V1.3.0 candidate delegates supported workspace operations to Cursor's originating native Agent Host session. The local bridge handles discovery, session mapping, event conversion and service lifecycle.
 
 <p align="center"><img src="docs/images/client-connection-modes.jpg" width="96%" alt="Direct ACP versus dedicated host adapter"></p>
 

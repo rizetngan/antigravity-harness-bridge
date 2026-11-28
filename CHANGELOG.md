@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.3.0 (Windows 3.32.4 live-verified candidate)
+
+- **Dual-channel model coexistence**: Sort Antigravity models first in the native picker while preserving Cursor models, `Auto`, and native default selection.
+- **Strict model-ID routing**: Route each turn by its model ID prefix (`antigravity/*` → Antigravity ACP; everything else → Cursor native execution chain). Stopping or losing the Antigravity service leaves Cursor turns available and surfaces an error for Antigravity turns without silent fallback.
+- **Native Cursor tool execution & approval over official `agy acp`**:
+  - Run a restricted custom ACP main agent (`--agent cursor-host-bridge`) with bridge-only eager MCP tools (`read_file`, `write_file`, `edit_file`, `delete_file`, `run_terminal_command`, `grep_search`, `list_directory`, `read_lints`) bound to the originating local Cursor session and workspace roots.
+  - Register a reversible passive `AgentExecProvider` on Cursor 3.32.4's `@anysphere/agent-host-exec` (`extensions/cursor-agent-host/dist/main.js`, backed up and SHA-256 restored with Workbench) so native `resourceAccessor` executors work under `local_loop ON` in both Desktop IDE and Agents (Glass) windows.
+  - Execute workspace reads (including unsaved editor buffers and `.cursorignore` enforcement), edits (native inline Diff + `Undo / Keep / Review`), terminal commands (native `Pending approval` / `Run` / `Skip` + streaming stdout), directory listing, grep search, and diagnostics through Cursor's own executors.
+- **Bounded cross-provider continuity**: Resume the mapped ACP session after switching providers when its visible history can be verified, importing only the added Cursor turns.
+- **Validation**: 92 automated tests, `tsc --noEmit`, build, live `agy 1.5.18` gateway probe, and real Windows Cursor `3.32.4` IDE + Agents (Glass) GUI acceptance (dirty buffer read, `.cursorignore`, edit Diff/Undo, shell Allow & Skip, `ls`, `grep`, and exact SHA-256 `Restore Cursor`) passed. macOS regression is pending. See the [validation record](docs/validation/host-native-bridge-v1.3.0.md).
+
 ## 1.2.4 - Native session workspace (candidate)
 
 - Inherit the current Cursor native Agent Host workspace paths and resolved local/remote execution route instead of the gateway window.

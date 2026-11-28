@@ -3,26 +3,28 @@ import assert from "node:assert/strict";
 import vm from "node:vm";
 import { readFileSync } from "node:fs";
 import { webcrypto } from "node:crypto";
+import { preferredModelKeys } from "../src/catalog/modelCatalog.ts";
 
 const source = readFileSync(new URL("../src/renderer/renderer.js", import.meta.url), "utf8");
 const model = { id: "gemini-test", name: "Gemini Test", variants: [{ id: "gemini-test", thinking: true }], reasoning: { effortValues: ["low","high"] } };
 const userMessage = { text: "test", messageId: "user", mode: 1 };
-function setup(events = [{ message: { interactionUpdate: { textDelta: { text: "ok" } } } }, { checkpoint: { userMessage, steps: [{ assistantMessage: { text: "ok" } }], state: { turns: [] }, mode: 1, modelName: "Gemini Test" } }, { done: true }]) {
+function setup(events = [{ message: { interactionUpdate: { textDelta: { text: "ok" } } } }, { checkpoint: { userMessage, steps: [{ assistantMessage: { text: "ok" } }], state: { turns: [] }, mode: 1, modelName: "Gemini Test" } }, { done: true }], models = [model]) {
   const requests = [], updates = [], blobs = [], checkpoints = [];
   let enabled = true, online = true, timer;
   const storage = new Map();
+  storage.set("antigravity-cursor.catalogue.v1.http://127.0.0.1:28743", JSON.stringify({ models }));
   const context = vm.createContext({
     console: { info(){}, warn(){} }, localStorage: { getItem: key => storage.get(key) ?? (key.endsWith(".provider") ? null : key.endsWith(".preferences") ? null : JSON.stringify({models:[model]})), setItem(key,value){storage.set(key,value);} }, crypto: webcrypto, AbortController, AbortSignal, Headers, TextDecoder, btoa, atob, Uint8Array,
     setTimeout: fn => { timer=fn; return 1; }, clearTimeout(){},
     fetch: async (url, init) => {
       requests.push({ url, body: init.body ? JSON.parse(init.body) : undefined });
-      if (!online) throw new Error("offline");
+      if (!online) throw new TypeError("offline");
       if (url.endsWith("/mode")) return Response.json({ enabled });
-      if (url.endsWith("/catalog")) return Response.json({ enabled, models: enabled ? [model] : [] });
+      if (url.endsWith("/catalog")) return Response.json({ enabled, models: enabled ? models : [] });
       return new Response(url.endsWith("/start") ? events.map(v=>JSON.stringify(v)).join("\n")+"\n" : "");
     },
   });
-  vm.runInContext(source.replace("__ANTIGRAVITY_BRIDGE_CONFIG__", JSON.stringify({url:"http://127.0.0.1:28743",token:"test"})), context);
+  vm.runInContext(source.replace("__ANTIGRAVITY_BRIDGE_CONFIG__", JSON.stringify({url:"http://127.0.0.1:28743",token:"test",preferredModelKeys})), context);
   const bridge = context.__antigravityBridge;
   bridge.nativeType = type => ({ fromBinary: bytes => JSON.parse(new TextDecoder().decode(bytes)), fromJson: value => type === "AgentServerMessage" ?
     { message: value.interactionUpdate ? {case:"interactionUpdate",value:value.interactionUpdate} : {case:"conversationCheckpointUpdate",value:value.conversationCheckpointUpdate} } :
@@ -139,7 +141,7 @@ test("keeps model labels stable when the service goes offline and refreshes reac
   assert.ok(reads>=3);
 });
 
-test("adds Antigravity suffix only to bridge labels while preserving route identity and effort", async()=>{
+test("uses a native Antigravity badge with clean picker labels and distinct trigger text", async()=>{
   const t=setup();
   const native={name:"gemini-test",clientDisplayName:"Gemini Test",defaultOn:true};
   const entries=t.bridge.mergeModels({},[native]);
@@ -147,37 +149,147 @@ test("adds Antigravity suffix only to bridge labels while preserving route ident
   const entry=entries[1];
   assert.equal(entry.name,"antigravity/gemini-test");
   assert.equal(entry.vendorName,"Antigravity");
-  assert.equal(entry.clientDisplayName,"Gemini Test\u00b7Antigravity");
+  assert.equal(entry.clientDisplayName,"Gemini Test");
+  assert.deepEqual(JSON.parse(JSON.stringify(entry.modelPickerBadges)), [{label:"Antigravity",variant:2,dismissOnSelection:false}]);
   assert.equal(entry.inputboxShortModelName,"Gemini Test\u00b7Antigravity");
-  assert.equal(entry.variants[1].displayName,"Gemini Test\u00b7Antigravity \u00b7 High");
+  assert.equal(entry.variants[1].displayName,"Gemini Test \u00b7 High");
   assert.equal(entry.variants[1].displayNameOutsidePicker,"Gemini Test\u00b7Antigravity \u00b7 High");
   assert.equal(entry.variants[1].variantStringRepresentation,"antigravity/gemini-test[reasoning_effort=high]");
   await t.strategy.executeTurn(t.turn);
   const req=t.requests.find(r=>r.url.endsWith("/start")).body.first.runRequest;
-  assert.equal(req.modelDetails.displayName,"Gemini Test\u00b7Antigravity");
+  assert.equal(req.modelDetails.displayName,"Gemini Test");
   assert.equal(req.requestedModel.modelId,"antigravity/gemini-test");
 });
 
-test("explicit stop restores native models, restart shows only bridge models, offline never falls back",async()=>{
+test("prioritizes the available Gemini 4 families and keeps the remaining picker rows stable", () => {
+  const models = [
+    {id:"orchestrator", name:"Orchestrator"}, {id:"Gemini_4_Hydrogen", name:"Hydrogen"},
+    {id:"claude-sonnet", name:"Claude Sonnet"}, {id:"gemini-4-argon", name:"Gemini 4 Argon"},
+    {id:"neon-alias", name:"Gemini 4 Neon"}, {id:"GeMiNi-4-CARBON", name:"Carbon"},
+  ].map(value => ({ ...value, variants: [{ id: value.id }] }));
+  const desired = ["neon-alias", "GeMiNi-4-CARBON", "gemini-4-argon", "Gemini_4_Hydrogen", "orchestrator", "claude-sonnet"];
+  for (const available of [models, models.filter(m => m.id !== "gemini-4-argon")]) {
+    const { bridge } = setup(undefined, available);
+    const native = { name: "native", defaultOn: true, namedModelSectionIndex: 0 };
+    const auto = { name: "default", defaultOn: true, namedModelSectionIndex: -1 };
+    const entries = bridge.mergeModels({}, [native, auto]);
+    const expected = desired.filter(id => available.some(m => m.id === id)).map(id => "antigravity/" + id);
+    const visible = bridge.filterVisibleModels(entries);
+    assert.deepEqual(Array.from(visible, m => m.name), [...expected, native.name, auto.name]);
+    assert.deepEqual(Array.from(bridge.preferredVisibleIds([native.name, auto.name], [...entries].reverse())), [...expected, native.name, auto.name]);
+    assert.ok(visible.slice(0, expected.length).every(m => m.namedModelSectionIndex < auto.namedModelSectionIndex));
+    assert.equal(visible.at(-2), native);
+    assert.equal(visible.at(-1), auto);
+  }
+});
+
+test("moves the existing Auto row below the Antigravity group and preserves the other native controls", () => {
+  const { bridge } = setup();
+  const toggles = { id: "toggles", items: ["auto", "multi-model"] };
+  const native = { id: "promoted", items: [{ name: "cursor-native" }] };
+  const antigravity = { id: "leading", items: [{ name: "antigravity/gemini-test" }] };
+  const groups = [toggles, antigravity, native];
+  const sorted = bridge.orderPickerGroups(groups);
+  assert.deepEqual(Array.from(sorted.flatMap(group => group.items)), ["multi-model", antigravity.items[0], "auto", native.items[0]]);
+  assert.deepEqual(toggles.items, ["auto", "multi-model"]);
+  assert.equal(sorted[1], antigravity);
+  assert.equal(sorted[3], native);
+  const nativeOnly = [toggles, native];
+  assert.equal(bridge.orderPickerGroups(nativeOnly), nativeOnly);
+  assert.equal(bridge.pickerMenuWidth(antigravity.items), 344);
+  assert.equal(bridge.pickerMenuWidth(antigravity.items, 400), 400);
+  assert.equal(bridge.pickerMenuWidth(native.items), undefined);
+});
+
+test("orders Antigravity first without changing the native default or forwarding Antigravity turns to Cursor",async()=>{
   const t=setup();
   const native={name:"gemini-test",clientDisplayName:"Gemini Test",defaultOn:true};
-  const service={reactiveStorageService:{availableModelsCatalogRevision(){},bumpAvailableModelsCatalogRevision(){}}};
-  const visible=()=>Array.from(t.bridge.filterVisibleModels(t.bridge.mergeModels(service,[native])),m=>m.name);
-  assert.deepEqual(visible(),["antigravity/gemini-test"]);
-  assert.deepEqual(Array.from(t.bridge.preferredVisibleIds([],t.bridge.mergeModels(service,[native]))),["antigravity/gemini-test"]);
-  t.turn.runOptions.requestedModel.modelId="gemini-test";
-  await assert.rejects(t.strategy.executeTurn(t.turn),/mode is active/);
+  const auto={name:"default",defaultOn:true};
+  const config={modelName:"gemini-test"};
+  let preferenceWrites=0;
+  const service={
+    getStoredModelConfig:()=>config, setModelConfig:()=>{preferenceWrites++;},
+    reactiveStorageService:{availableModelsCatalogRevision(){},bumpAvailableModelsCatalogRevision(){}},
+  };
+  const merged=()=>t.bridge.mergeModels(service,[native,auto]);
+  const visible=()=>Array.from(t.bridge.filterVisibleModels(merged()),m=>m.name);
+  const ids=()=>Array.from(t.bridge.preferredVisibleIds(["default","gemini-test"],merged()));
+  const nativeTurn={...t.turn,runOptions:{requestedModel:{modelId:"gemini-test"}},modelDetails:{displayModelId:"antigravity/gemini-test"}};
+  const autoTurn={...t.turn,runOptions:{requestedModel:{modelId:"default"}}};
+  assert.deepEqual(Array.from(merged(),m=>m.name),["gemini-test","default","antigravity/gemini-test"]);
+  assert.deepEqual(visible(),["antigravity/gemini-test","gemini-test","default"]);
+  assert.deepEqual(ids(),["antigravity/gemini-test","default","gemini-test"]);
+  await t.strategy.executeTurn(nativeTurn);
+  assert.equal(t.nativeCalls(),1);
   await t.switchMode(false);
   assert.equal(t.bridge.catalogueStatus(),"paused");
-  assert.deepEqual(visible(),["gemini-test"]);
-  t.turn.runOptions.requestedModel.modelId="antigravity/gemini-test";
+  assert.deepEqual(visible(),["gemini-test","default"]);
+  assert.deepEqual(ids(),["default","gemini-test"]);
+  await t.strategy.executeTurn(autoTurn);
   await assert.rejects(t.strategy.executeTurn(t.turn),/service is stopped/);
+  assert.equal(t.nativeCalls(),2);
   await t.switchMode(true);
-  assert.deepEqual(visible(),["antigravity/gemini-test"]);
+  assert.deepEqual(visible(),["antigravity/gemini-test","gemini-test","default"]);
   await t.disconnect();
   assert.equal(t.bridge.catalogueStatus(),"unavailable");
-  assert.deepEqual(visible(),["antigravity/gemini-test"]);
-  assert.equal(t.nativeCalls(),0);
+  assert.deepEqual(visible(),["gemini-test","default"]);
+  await t.strategy.executeTurn(nativeTurn);
+  await assert.rejects(t.strategy.executeTurn(t.turn),/service is unavailable/);
+  assert.equal(t.nativeCalls(),3);
+  assert.equal(preferenceWrites,0);
+  assert.equal(t.requests.filter(r=>r.url.endsWith("/start")).length,0);
+});
+
+test("legacy RPC passes through native models and Auto without consulting Antigravity",async()=>{
+  const t=setup();
+  const service={typeName:"agent.v1.AgentService",methods:{}};
+  const native=[];
+  const client=t.bridge.wrapClient({async *run(input){for await(const record of input)native.push(record);yield "native";}},service);
+  const run=async modelId=>{
+    const input=(async function*(){
+      yield {clientEvent:true};
+      yield {runRequest:{requestedModel:{modelId}}};
+    })();
+    const result=[];
+    for await(const update of client.run(input))result.push(update);
+    return result;
+  };
+  assert.deepEqual(await run("default"),["native"]);
+  await t.switchMode(false);
+  assert.deepEqual(await run("cursor-model"),["native"]);
+  await assert.rejects(run("antigravity/gemini-test"),/service is stopped/);
+  assert.equal(native.length,4);
+});
+
+test("RPC model lookups put Antigravity first and preserve native records",async()=>{
+  const t=setup();
+  const native={name:"gemini-test"};
+  const auto={name:"default"};
+  const source=()=>({models:[native,{name:"antigravity/gemini-test"},auto],modelNames:["gemini-test","default"]});
+  for(const [typeName,method] of [["aiserver.v1.AiService","availableModels"],["agent.v1.AgentService","getUsableModels"]]){
+    const service={typeName,methods:{[method]:{O:{fromJson:value=>value}}}};
+    const client=t.bridge.wrapClient({[method]:async()=>source()},service);
+    const result=await client[method]();
+    assert.equal(result.models[0].modelId || result.models[0].name,"antigravity/gemini-test");
+    assert.equal(result.models[1],native);
+    assert.equal(result.models[2],auto);
+    assert.equal(result.models.length,3);
+  }
+});
+
+test("legacy protobuf decoders may ignore the Antigravity badge while retaining route identity", async () => {
+  const { bridge } = setup();
+  const client = bridge.wrapClient({ availableModels: async () => ({ models: [] }) }, {
+    typeName: "aiserver.v1.AiService",
+    methods: { availableModels: { O: { fromJson(value, options) {
+      assert.equal(options.ignoreUnknownFields, true);
+      return { ...value, models: value.models.map(({ modelPickerBadges, ...entry }) => entry) };
+    } } } },
+  });
+  const { models } = await client.availableModels();
+  assert.equal(models[0].clientDisplayName, "Gemini Test");
+  assert.equal(models[0].name, "antigravity/gemini-test");
+  assert.equal(models[0].modelPickerBadges, undefined);
 });
 
 test("forwards current native roots, not history, main repo, permissions or host window",async()=>{

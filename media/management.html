@@ -23,7 +23,7 @@ function render(s){state=s;$("version").textContent="v"+s.version;
 const busy=!!s.pending, enabled=s.patch==="enabled", reload=s.reload, active=s.active>0, owner=!s.borrowed, running=s.running;
 let label="未启用",detail="原生 Cursor",dot="",notice="",action=null,actionText="";
 if(s.patch==="checking"){label="正在检查";detail="";dot="wait"}
-else if(reload){label="需要重新打开 Cursor";detail="完全退出后重新打开";dot="wait";action="reload";actionText="退出 Cursor"}
+else if(reload){label="需要重启 Cursor";detail="点击重启 Cursor 使变更生效";dot="wait";action="reload";actionText="重启 Cursor"}
 else if(s.patch==="partial"||s.patch==="unsupported"){label="需要检查";detail="兼容性状态异常";notice="查看连接状态，必要时恢复原版。"}
 else if(s.cli.status==="checking"){label="正在检测 CLI";detail="";dot="wait"}
 else if(s.cli.status==="installing"){label="正在安装 CLI";detail="官方安装器";dot="wait"}
@@ -31,13 +31,13 @@ else if(s.cli.status==="missing"){label="Antigravity CLI 未安装";detail="桌�
 else if(s.cli.status==="error"){label="CLI 需要检查";detail="";notice=s.cli.detail||"";action="checkCli";actionText="重新检测 CLI"}
 else if(!enabled&&s.error==="login"){label="需要登录";detail="官方 CLI 已就绪";action="login";actionText="登录 Antigravity"}
 else if(!enabled){detail=s.connected?"账号已连接":"CLI 已就绪";action="enable";actionText="启用原生模型"}
-else if(!running){label="服务已停止";detail="已恢复 Cursor 原生模型"}
+else if(!running){label="服务已停止";detail="Cursor 原生模型仍可使用"}
 else if(s.connected){label="ACP 已连接";detail=s.models.length+" 个模型系列 · "+s.variants+" 个变体";dot="on"}
 else if(s.connecting){label="正在连接";detail="加载账号模型";dot="wait"}
 else {label="服务已启动";detail=s.error==="login"?"需要登录":"尚未连接模型目录";notice=s.error==="connection"?"连接失败，请刷新模型或重新登录。":""}
 if(s.borrowed)notice="服务由另一 Cursor 窗口托管，当前面板可以直接管理。";
 if(active)notice="Agent 正在执行任务，完成后可停止或恢复。";
-if(busy){detail=({setup:"正在安装并连接…",checkCli:"正在检测…",enable:"正在启用…",start:"正在启动…",stop:"正在停止…",refresh:"正在刷新…",login:"正在打开登录…",restore:"正在恢复…",logs:"正在检查…",reload:"正在退出…"})[s.pending]||detail;dot="wait"}
+if(busy){detail=({setup:"正在安装并连接…",checkCli:"正在检测…",enable:"正在启用…",start:"正在启动…",stop:"正在停止…",refresh:"正在刷新…",login:"正在打开登录…",restore:"正在恢复…",logs:"正在检查…",reload:"正在重启…"})[s.pending]||detail;dot="wait"}
 $("dot").className="dot "+dot;$("status").textContent=label;$("detail").textContent=detail;$("notice").textContent=notice;$("notice").hidden=!notice;
 main=action;$("mainAction").hidden=!action;$("mainAction").textContent=actionText;$("mainAction").disabled=busy;$("checkCli").hidden=s.cli.status!=="missing"||reload||!["disabled","enabled"].includes(s.patch);$("checkCli").disabled=busy;
 $("switch").hidden=!enabled||reload;$("switch").disabled=busy||active||(!running&&s.cli.status!=="ready");$("switch").setAttribute("aria-checked",String(running));

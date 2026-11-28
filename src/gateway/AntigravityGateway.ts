@@ -1,17 +1,20 @@
 import * as vscode from "vscode";
 import { sessionWorkspace, workspaceIdentity, type SessionWorkspace } from "./workspacePolicy.js";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { createHash, randomBytes } from "node:crypto";
-import { promises as fs } from "node:fs";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { existsSync, promises as fs } from "node:fs";
 import { homedir } from "node:os";
 import { isCursorResources, platformPaths, pathIdentity, samePath } from "../platform.ts";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { AntigravityAcpProcess, type AntigravityCatalogue } from "../acp/AntigravityAcpProcess.js";
 import { AcpClientHandlers } from "../acp/AcpClientHandlers.js";
+import { HostAgentPool, HOST_BRIDGE_MCP_SERVER_NAME, type HostBridgeWorker } from "../acp/HostAgentPool.ts";
+import { HostToolDispatcher, HOST_TOOL_NAMES, normalizeHostTools, type HostToolOutcome } from "../core/HostToolDispatcher.ts";
 import { buildCursorModelDefinitions, resolveAcpModelSelection } from "../catalog/modelCatalog.js";
 import { CursorConversationReader, type CursorConversationSnapshot } from "../context/CursorConversationReader.js";
 import { buildContextSnapshot } from "../context/ContextSnapshot.js";
-import { parseNativeHistory, nativeSnapshot, nativeHistoryFingerprint } from "../context/NativeHistory.js";
+import { parseNativeHistory, nativeSnapshot, nativeHistoryCursor, nativeHistoryDelta } from "../context/NativeHistory.js";
 import { SessionStore, type CursorAcpSessionRecord } from "../session/SessionStore.js";
 import { gatewayLocation, readGatewayPort, persistGatewayPort } from "./location.js";
 import { lock } from "proper-lockfile";
@@ -35,10 +38,19 @@ const HOST = "127.0.0.1";
 const MAX_BODY_BYTES = 20 * 1024 * 1024;
 const IDLE_INPUT_WINDOW_MS = 250;
 
+interface PendingHostTool {
+  resolve: (outcome: HostToolOutcome) => void;
+  reject: (error: Error) => void;
+}
+
 interface ActiveRun {
   sessionId: string;
+  acp: AntigravityAcpProcess;
   cancelled: boolean;
   pendingInputs: Array<{ userMessage: Record<string, any>; text: string }>;
+  pendingHostTools: Map<string, PendingHostTool>;
+  nativeToolSteps: Map<string, Record<string, any>>;
+  cancelController: AbortController;
 }
 
 interface GatewayConfig {
@@ -89,6 +101,8 @@ class AsyncQueue<T> implements AsyncIterable<T> {
 
 export class AntigravityGateway {
   private acp = new AntigravityAcpProcess(new AcpClientHandlers());
+  private readonly hostTools = new HostToolDispatcher();
+  private readonly hostAgents: HostAgentPool;
   private readonly reader: CursorConversationReader;
   private readonly output: vscode.OutputChannel;
   private readonly storageDirectory: string;
@@ -108,6 +122,7 @@ export class AntigravityGateway {
   private readonly onRemoteStop?: () => Promise<void>;
   private stopping = false;
   private preparingRuns = 0;
+  private readonly inFlightConversations = new Map<string, string>();
   private readonly activeRuns = new Map<string, ActiveRun>();
   private server?: Server;
   private token = "";
@@ -122,7 +137,13 @@ export class AntigravityGateway {
   private runRequestCount = 0;
   private disposed = false;
 
-  constructor(output: vscode.OutputChannel, profileStorage?: string, appRoot?: string, onRemoteStop?: () => Promise<void>) {
+  constructor(
+    output: vscode.OutputChannel,
+    profileStorage?: string,
+    appRoot?: string,
+    onRemoteStop?: () => Promise<void>,
+    mcpScriptPath?: string,
+  ) {
     this.onRemoteStop = onRemoteStop;
     this.appRoot = appRoot;
     this.output = output;
@@ -132,6 +153,12 @@ export class AntigravityGateway {
     this.reader = new CursorConversationReader(profileStorage ? path.join(path.dirname(profileStorage), "state.vscdb") : path.join(location.directory, "state.vscdb"));
     this.profileId = profileStorage ? createHash("sha256").update(pathIdentity(profileStorage)).digest("hex").slice(0, 20) : "probe";
     this.sessions = new SessionStore(profileStorage ? path.join(profileStorage, "acp-sessions") : this.storageDirectory);
+    this.hostAgents = new HostAgentPool({
+      storageDirectory: this.storageDirectory,
+      appRoot: this.appRoot,
+      mcpScriptPath: mcpScriptPath ?? resolveDefaultMcpScriptPath(),
+      gatewayBaseUrl: () => `http://${HOST}:${this.port}`,
+    });
   }
 
   get running(): boolean { return !this.paused && Boolean(this.server || this.borrowedGateway); }
@@ -187,6 +214,7 @@ export class AntigravityGateway {
       await this.setPaused(true);
       this.paused = true;
       if (this.catalogueRefreshPromise) await this.catalogueRefreshPromise.catch(() => undefined);
+      await this.hostAgents.dispose();
       this.acp.dispose();
       this.acp = new AntigravityAcpProcess(new AcpClientHandlers());
       this.catalogue = undefined;
@@ -369,6 +397,7 @@ export class AntigravityGateway {
       await this.catalogueRefreshPromise.catch(() => undefined);
     }
 
+    await this.hostAgents.dispose();
     this.acp.dispose();
     this.acp = new AntigravityAcpProcess(new AcpClientHandlers());
     this.catalogue = undefined;
@@ -466,11 +495,17 @@ export class AntigravityGateway {
     this.disposed = true;
     for (const run of this.activeRuns.values()) {
       run.cancelled = true;
-      void this.acp.cancel(run.sessionId).catch(() => undefined);
+      run.cancelController.abort();
+      for (const pending of run.pendingHostTools.values()) {
+        pending.reject(new Error("Antigravity gateway disposed."));
+      }
+      run.pendingHostTools.clear();
+      void run.acp.cancel(run.sessionId).catch(() => undefined);
     }
     this.activeRuns.clear();
     this.server?.close();
     this.server = undefined;
+    void this.hostAgents.dispose();
     this.acp.dispose();
     void this.sessions.dispose();
   }
@@ -517,12 +552,41 @@ export class AntigravityGateway {
     }
 
     const url = new URL(request.url ?? "/", `http://${HOST}`);
+    const internalMatch = /^\/internal\/host-tool\/([^/]+)$/.exec(url.pathname);
+    if (internalMatch) {
+      if (request.method !== "POST") {
+        this.sendJson(response, 405, { error: "Method not allowed" });
+        return;
+      }
+      const bindingId = decodeURIComponent(internalMatch[1]);
+      const worker = this.hostAgents.getByBinding(bindingId);
+      if (!worker || request.headers.authorization !== `Bearer ${worker.bindingToken}`) {
+        this.sendJson(response, 401, { error: "Unauthorized host tool binding." });
+        return;
+      }
+      try {
+        const body = await this.readJsonBody(request);
+        const callId = randomUUID();
+        const outcome = await this.hostTools.invoke(bindingId, callId, body.tool, body.args);
+        this.sendJson(response, 200, {
+          ok: outcome.ok,
+          text: outcome.text,
+          result: outcome.result,
+          error: outcome.error,
+          rejected: outcome.rejected,
+        });
+      } catch (error) {
+        this.sendJson(response, 200, { ok: false, error: safeError(error) });
+      }
+      return;
+    }
+
     if (request.method === "GET" && url.pathname === "/health") {
       if (!this.authorized(request)) return this.sendJson(response, 401, { error: "Unauthorized" });
       return this.sendJson(response, 200, {
         ok: true,
         running: this.running,
-        version: "1.2.4",
+        version: "1.3.0",
         profileId: this.profileId,
         catalogRequests: this.catalogRequestCount,
         runRequests: this.runRequestCount,
@@ -590,7 +654,7 @@ export class AntigravityGateway {
       }
 
       if (this.paused) { this.sendJson(response, 503, { error: "Antigravity service is stopped. Start it before using an Antigravity model." }); return; }
-      const match = /^\/sessions\/([^/]+)\/(start|input|cancel)$/.exec(url.pathname);
+      const match = /^\/sessions\/([^/]+)\/(start|input|cancel|tool-result)$/.exec(url.pathname);
       if (!match) {
         this.sendJson(response, 404, { error: "Not found" });
         return;
@@ -606,7 +670,14 @@ export class AntigravityGateway {
         this.preparingRuns += 1;
         try {
           const body = await this.readJsonBody(request);
-          await this.startRun(runId, body, response);
+          const conversationId = getConversationId(getRunRequest(body.first)) || runId;
+          if (this.inFlightConversations.has(conversationId) || [...this.inFlightConversations.values()].includes(runId)) {
+            this.sendJson(response, 409, { error: "This Cursor conversation already has an active Antigravity turn." });
+            return;
+          }
+          this.inFlightConversations.set(conversationId, runId);
+          try { await this.startRun(runId, body, response); }
+          finally { this.inFlightConversations.delete(conversationId); }
         } finally { this.preparingRuns -= 1; }
         return;
       }
@@ -616,11 +687,22 @@ export class AntigravityGateway {
         this.sendJson(response, 202, { accepted: true });
         return;
       }
+      if (action === "tool-result") {
+        const body = await this.readJsonBody(request);
+        const accepted = this.acceptHostToolResult(runId, body);
+        this.sendJson(response, accepted ? 200 : 404, { accepted });
+        return;
+      }
       if (action === "cancel") {
         const run = this.activeRuns.get(runId);
         if (run && !run.cancelled) {
           run.cancelled = true;
-          await this.acp.cancel(run.sessionId).catch(() => undefined);
+          run.cancelController.abort();
+          for (const pending of run.pendingHostTools.values()) {
+            pending.reject(new Error("Cursor turn cancelled."));
+          }
+          run.pendingHostTools.clear();
+          await run.acp.cancel(run.sessionId).catch(() => undefined);
         }
         this.sendJson(response, 200, { cancelled: Boolean(run) });
         return;
@@ -702,148 +784,238 @@ export class AntigravityGateway {
     const { cwd, toolsEnabled, kind } = workspace;
     if (!toolsEnabled) await fs.mkdir(cwd, { recursive: true });
 
-    let stored = await this.sessions.get(conversationId);
-    if (stored && (nativeHistory
-      ? stored.nativeHistoryFingerprint !== nativeHistoryFingerprint(snapshot.messages, nativeHistory.totalTurns)
-      : Boolean(stored.nativeHistoryFingerprint) ||
-        stored.lastVisibleMessageCount > snapshot.messages.length ||
-        stored.lastAgentMessageCount > snapshot.agentMessages.length
-    )) {
-      await this.sessions.delete(conversationId);
-      stored = undefined;
+    const advertisedHostTools = normalizeHostTools(body.hostCapabilities?.nativeTools);
+    const useHostTools = toolsEnabled && advertisedHostTools.length > 0;
+    let hostWorker: HostBridgeWorker | undefined;
+    let acpClient: AntigravityAcpProcess = this.acp;
+    if (useHostTools) {
+      hostWorker = await this.hostAgents.acquire(conversationId, advertisedHostTools);
+      hostWorker.activeRuns += 1;
+      hostWorker.lastUsedAt = Date.now();
+      acpClient = hostWorker.acp;
     }
 
-    this.output.appendLine(`Starting Cursor conversation ${conversationId.slice(0, 12)} (${kind}; ${workspace.roots.length} native workspace roots)`);
-    const session = await this.ensureSession(conversationId, workspace, stored);
-    const selection = resolveAcpModelSelection(model, getThinkingEffort(runRequest));
-    await this.acp.setConfigOption(session.sessionId, "model", selection.model);
-    if (selection.thoughtLevel) {
-      await this.acp.setConfigOption(session.sessionId, "thought_level", selection.thoughtLevel);
-    }
-
-    const requestedMode = getRequestedMode(runRequest);
-    const mode = requestedMode === 3 && this.catalogue?.modeOptions.includes("plan")
-      ? "plan"
-      : this.catalogue?.defaultMode;
-    if (mode && this.catalogue?.modeOptions.includes(mode)) {
-      await this.acp.setConfigOption(session.sessionId, "mode", mode);
-    }
-
-    const visibleDelta = session.isNew
-      ? snapshot.messages
-      : nativeHistory ? [] : snapshot.messages.slice(stored?.lastVisibleMessageCount ?? 0);
-    const agentDelta = session.isNew
-      ? snapshot.agentMessages
-      : snapshot.agentMessages.slice(stored?.lastAgentMessageCount ?? 0);
-    const contextMessages = nativeHistory ? visibleDelta : withoutCurrentUserMessage(visibleDelta, currentText);
-    const contextAgentMessages = withoutCurrentUserMessage(agentDelta, currentText);
-    const currentMessage = [...snapshot.messages].reverse().find((message) =>
-      message.role === "user" && normalize(message.text) === normalize(currentText),
-    );
-    const contextText = buildContextSnapshot({
-      ...snapshot,
-      messages: contextMessages,
-      agentMessages: contextAgentMessages,
-    }, { maxChars: 24_000 });
-    const attachmentContext = [
-      currentMessage?.fileRefs.length
-        ? "Files attached to the current request:\\n" + currentMessage.fileRefs.map((file) => "- " + file).join("\\n")
-        : "",
-      currentMessage?.imageCount
-        ? "Image attachments detected: " + currentMessage.imageCount +
-          ". Their image payload is not yet transferred to Antigravity; do not infer their contents."
-        : "",
-    ].filter(Boolean).join("\\n\\n");
-    const promptText = buildPromptText(
-      [contextText, attachmentContext].filter(Boolean).join("\\n\\n"),
-      currentText || "Continue the current task using the imported Cursor conversation context.",
-      [getCustomSystemPrompt(runRequest), !toolsEnabled ? "No verified local execution environment is available for this turn. Respond in chat; do not perform file or terminal operations or substitute another project." : ""].filter(Boolean).join("\n"),
-    );
-
-    const active: ActiveRun = {
-      sessionId: session.sessionId,
-      cancelled: false,
-      pendingInputs: [],
-    };
-    this.activeRuns.set(runId, active);
-    response.on("close", () => {
-      if (!response.writableEnded && !active.cancelled) {
-        active.cancelled = true;
-        void this.acp.cancel(active.sessionId).catch(() => undefined);
-      }
-    });
-    response.writeHead(200, {
-      "Content-Type": "application/x-ndjson; charset=utf-8",
-      "Cache-Control": "no-cache, no-transform",
-      "Connection": "keep-alive",
-      "X-Accel-Buffering": "no",
-    });
-    response.flushHeaders();
-
-    const modelMetadata = isRecord(first.modelMetadata) ? first.modelMetadata : { id: model.id, name: model.name };
-    let projectedMessageCount = snapshot.messages.length +
-      (containsCurrentUserMessage(snapshot, currentText) ? 1 : 2);
-    let nextRunRequest = runRequest;
-    let nextPrompt = promptText;
-    let promptCount = 0;
-    const completedNativeMessages = [...snapshot.messages].map(({role,text}) => ({role,text}));
-
+    let closeHostBinding: (() => void) | undefined;
     try {
-      while (!active.cancelled && promptCount < 5) {
-        const startedAt = Date.now();
-        const result = await this.streamPrompt(
-          session.sessionId,
-          nextPrompt,
-          nextRunRequest,
-          modelMetadata,
-          startedAt,
-          response,
+      let stored = await this.sessions.get(conversationId);
+      const nativeDelta = nativeHistory && stored ? nativeHistoryDelta(nativeHistory, stored) : undefined;
+      if (stored && (nativeHistory
+        ? nativeDelta === undefined
+        : Boolean(stored.nativeHistoryFingerprint) ||
+          stored.lastVisibleMessageCount > snapshot.messages.length ||
+          stored.lastAgentMessageCount > snapshot.agentMessages.length
+      )) {
+        await this.sessions.delete(conversationId);
+        stored = undefined;
+      }
+
+      this.output.appendLine(
+        `Starting Cursor conversation ${conversationId.slice(0, 12)} (${kind}; ${workspace.roots.length} native workspace roots; ${
+          hostWorker ? `native host tools: ${advertisedHostTools.join(",")}` : "chat/standard ACP"
+        })`,
+      );
+      const session = await this.ensureSession(acpClient, conversationId, workspace, stored);
+      const selection = resolveAcpModelSelection(model, getThinkingEffort(runRequest));
+      await acpClient.setConfigOption(session.sessionId, "model", selection.model);
+      if (selection.thoughtLevel) {
+        await acpClient.setConfigOption(session.sessionId, "thought_level", selection.thoughtLevel);
+      }
+
+      const requestedMode = getRequestedMode(runRequest);
+      const mode = requestedMode === 3 && this.catalogue?.modeOptions.includes("plan")
+        ? "plan"
+        : this.catalogue?.defaultMode;
+      if (mode && this.catalogue?.modeOptions.includes(mode)) {
+        await acpClient.setConfigOption(session.sessionId, "mode", mode);
+      }
+
+      // agy acp 1.5.x lazily initializes agent.md mcpServers during the first
+      // session/prompt turn, so eager MCP tools only enter the model's tool
+      // declarations starting on the next turn. Run a tiny silent warmup turn
+      // once per new host-tool session so the user's first message immediately
+      // has all cursor_host native tools declared.
+      if (hostWorker && !hostWorker.warmedSessions.has(session.sessionId)) {
+        await acpClient.prompt(session.sessionId, "Session initialized. Reply with OK.");
+        hostWorker.warmedSessions.add(session.sessionId);
+      }
+
+      const visibleDelta = session.isNew
+        ? snapshot.messages
+        : nativeHistory ? nativeDelta ?? [] : snapshot.messages.slice(stored?.lastVisibleMessageCount ?? 0);
+      const agentDelta = session.isNew
+        ? snapshot.agentMessages
+        : snapshot.agentMessages.slice(stored?.lastAgentMessageCount ?? 0);
+      const contextMessages = nativeHistory ? visibleDelta : withoutCurrentUserMessage(visibleDelta, currentText);
+      const contextAgentMessages = withoutCurrentUserMessage(agentDelta, currentText);
+      const currentMessage = [...snapshot.messages].reverse().find((message) =>
+        message.role === "user" && normalize(message.text) === normalize(currentText),
+      );
+      const contextText = buildContextSnapshot({
+        ...snapshot,
+        messages: contextMessages,
+        agentMessages: contextAgentMessages,
+      }, { maxChars: 24_000 });
+      const attachmentContext = [
+        currentMessage?.fileRefs.length
+          ? "Files attached to the current request:\\n" + currentMessage.fileRefs.map((file) => "- " + file).join("\\n")
+          : "",
+        currentMessage?.imageCount
+          ? "Image attachments detected: " + currentMessage.imageCount +
+            ". Their image payload is not yet transferred to Antigravity; do not infer their contents."
+          : "",
+      ].filter(Boolean).join("\\n\\n");
+      const promptText = buildPromptText(
+        [contextText, attachmentContext].filter(Boolean).join("\\n\\n"),
+        currentText || "Continue the current task using the imported Cursor conversation context.",
+        [getCustomSystemPrompt(runRequest), !toolsEnabled ? "No verified local execution environment is available for this turn. Respond in chat; do not perform file or terminal operations or substitute another project." : ""].filter(Boolean).join("\n"),
+      );
+
+      const active: ActiveRun = {
+        sessionId: session.sessionId,
+        acp: acpClient,
+        cancelled: false,
+        pendingInputs: [],
+        pendingHostTools: new Map(),
+        nativeToolSteps: new Map(),
+        cancelController: new AbortController(),
+      };
+      response.on("close", () => {
+        if (!response.writableEnded && !active.cancelled) {
+          active.cancelled = true;
+          active.cancelController.abort();
+          for (const pending of active.pendingHostTools.values()) {
+            pending.reject(new Error("Cursor turn stream closed."));
+          }
+          active.pendingHostTools.clear();
+          void active.acp.cancel(active.sessionId).catch(() => undefined);
+        }
+      });
+
+      if (hostWorker) {
+        closeHostBinding = this.hostTools.bind(
+          { runId, conversationId, sessionId: session.sessionId, bindingId: hostWorker.bindingId },
+          workspace,
+          advertisedHostTools,
+          (invocation, signal) => new Promise<HostToolOutcome>((resolve, reject) => {
+            if (signal.aborted || active.cancelled || response.destroyed || response.writableEnded) {
+              reject(new Error("Cursor turn cancelled or closed."));
+              return;
+            }
+            const onAbort = () => {
+              active.pendingHostTools.delete(invocation.callId);
+              reject(new Error("Cursor turn cancelled."));
+            };
+            signal.addEventListener("abort", onAbort, { once: true });
+            active.pendingHostTools.set(invocation.callId, {
+              resolve: (outcome) => {
+                signal.removeEventListener("abort", onAbort);
+                resolve(outcome);
+              },
+              reject: (error) => {
+                signal.removeEventListener("abort", onAbort);
+                reject(error);
+              },
+            });
+            this.writeNdjson(response, {
+              hostToolRequest: {
+                callId: invocation.callId,
+                tool: invocation.tool,
+                args: invocation.args,
+              },
+            });
+          }),
+          active.cancelController.signal,
         );
-        promptCount += 1;
-        completedNativeMessages.push({ role: "user", text: getUserText(nextRunRequest) }, { role: "assistant", text: result.assistantText });
-        projectedMessageCount += promptCount > 1 ? 2 : 0;
-
-        if (result.stopReason === "cancelled" || active.cancelled || response.destroyed) break;
-        await delay(IDLE_INPUT_WINDOW_MS);
-        const followup = active.pendingInputs.shift();
-        if (!followup) break;
-
-        nextRunRequest = {
-          ...runRequest,
-          action: { userMessageAction: { userMessage: followup.userMessage } },
-        };
-        nextPrompt = followup.text;
       }
 
-      if (!active.cancelled && !response.destroyed) {
-        const record: CursorAcpSessionRecord = {
-          composerId: conversationId,
-          sessionId: session.sessionId,
-          cwd,
-          workspaceIdentity: workspaceIdentity(workspace),
-          modelId: selection.model,
-          lastVisibleMessageCount: projectedMessageCount,
-          lastAgentMessageCount: snapshot.agentMessages.length,
-          updatedAt: Date.now(),
-          ...(nativeHistory ? { nativeHistoryFingerprint: nativeHistoryFingerprint(completedNativeMessages, nativeHistory.totalTurns + promptCount) } : {}),
-        };
-        await this.sessions.set(record);
-        this.writeNdjson(response, { done: true });
-        response.end();
-      }
-    } catch (error) {
-      const message = safeError(error);
-      this.output.appendLine(`Antigravity turn failed: ${message}`);
-      if (!response.destroyed && !response.writableEnded) {
-        this.writeNdjson(response, { error: message });
-        response.end();
+      this.activeRuns.set(runId, active);
+      response.writeHead(200, {
+        "Content-Type": "application/x-ndjson; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        "Connection": "keep-alive",
+        "X-Accel-Buffering": "no",
+      });
+      response.flushHeaders();
+
+      const modelMetadata = isRecord(first.modelMetadata) ? first.modelMetadata : { id: model.id, name: model.name };
+      let projectedMessageCount = snapshot.messages.length +
+        (containsCurrentUserMessage(snapshot, currentText) ? 1 : 2);
+      let nextRunRequest = runRequest;
+      let nextPrompt = promptText;
+      let promptCount = 0;
+      const completedNativeMessages: { role: "user" | "assistant"; text: string }[] = [];
+
+      try {
+        while (!active.cancelled && promptCount < 5) {
+          const startedAt = Date.now();
+          const result = await this.streamPrompt(
+            acpClient,
+            active,
+            nextPrompt,
+            nextRunRequest,
+            modelMetadata,
+            startedAt,
+            response,
+            Boolean(hostWorker),
+          );
+          promptCount += 1;
+          completedNativeMessages.push({ role: "user", text: getUserText(nextRunRequest) }, { role: "assistant", text: result.assistantText });
+          projectedMessageCount += promptCount > 1 ? 2 : 0;
+
+          if (result.stopReason === "cancelled" || active.cancelled || response.destroyed) break;
+          await delay(IDLE_INPUT_WINDOW_MS);
+          const followup = active.pendingInputs.shift();
+          if (!followup) break;
+
+          nextRunRequest = {
+            ...runRequest,
+            action: { userMessageAction: { userMessage: followup.userMessage } },
+          };
+          nextPrompt = followup.text;
+        }
+
+        if (!active.cancelled && !response.destroyed) {
+          const record: CursorAcpSessionRecord = {
+            composerId: conversationId,
+            sessionId: session.sessionId,
+            cwd,
+            workspaceIdentity: workspaceIdentity(workspace),
+            modelId: selection.model,
+            lastVisibleMessageCount: projectedMessageCount,
+            lastAgentMessageCount: snapshot.agentMessages.length,
+            updatedAt: Date.now(),
+            ...(nativeHistory ? nativeHistoryCursor(nativeHistory, completedNativeMessages) : {}),
+          };
+          await this.sessions.set(record);
+          this.writeNdjson(response, { done: true });
+          response.end();
+        }
+      } catch (error) {
+        const message = safeError(error);
+        this.output.appendLine(`Antigravity turn failed: ${message}`);
+        if (!response.destroyed && !response.writableEnded) {
+          this.writeNdjson(response, { error: message });
+          response.end();
+        }
+      } finally {
+        active.cancelController.abort();
+        for (const pending of active.pendingHostTools.values()) {
+          pending.reject(new Error("Cursor turn ended."));
+        }
+        active.pendingHostTools.clear();
+        this.activeRuns.delete(runId);
       }
     } finally {
-      this.activeRuns.delete(runId);
+      closeHostBinding?.();
+      if (hostWorker) {
+        hostWorker.activeRuns = Math.max(0, hostWorker.activeRuns - 1);
+        hostWorker.lastUsedAt = Date.now();
+      }
     }
   }
 
   private async ensureSession(
+    acpClient: AntigravityAcpProcess,
     composerId: string,
     workspace: SessionWorkspace,
     stored?: CursorAcpSessionRecord,
@@ -851,30 +1023,33 @@ export class AntigravityGateway {
     const { cwd, roots } = workspace;
     if (stored && samePath(stored.cwd, cwd) && stored.workspaceIdentity === workspaceIdentity(workspace)) {
       try {
-        await this.acp.loadSession(stored.sessionId, cwd, roots);
+        await acpClient.loadSession(stored.sessionId, cwd, roots);
         return { sessionId: stored.sessionId, isNew: false };
       } catch (error) {
         this.output.appendLine(`Stored Antigravity session could not be resumed; creating a new session: ${safeError(error)}`);
         await this.sessions.delete(composerId);
       }
     }
-    const created = await this.acp.createSession(cwd, roots);
+    const created = await acpClient.createSession(cwd, roots);
     return { sessionId: created.sessionId, isNew: true };
   }
 
   private async streamPrompt(
-    sessionId: string,
+    acpClient: AntigravityAcpProcess,
+    active: ActiveRun,
     prompt: string,
     runRequest: Record<string, any>,
     modelMetadata: Record<string, any>,
     startedAt: number,
     response: ServerResponse,
+    delegatedHostTools: boolean,
   ): Promise<{ stopReason: string; assistantText: string }> {
+    const { sessionId } = active;
     const queue = new AsyncQueue<import("@agentclientprotocol/sdk").SessionUpdate>();
-    const unsubscribe = this.acp.onSessionUpdate((notification) => {
+    const unsubscribe = acpClient.onSessionUpdate((notification) => {
       if (notification.sessionId === sessionId) queue.push(notification.update);
     });
-    const promptPromise = this.acp.prompt(sessionId, prompt);
+    const promptPromise = acpClient.prompt(sessionId, prompt);
     void promptPromise.then(
       () => queue.close(),
       (error) => queue.fail(error),
@@ -883,6 +1058,7 @@ export class AntigravityGateway {
     const assistantText: string[] = [];
     const toolSteps = new Map<string, Record<string, any>>();
     const toolCalls = new Map<string, Record<string, any>>();
+    active.nativeToolSteps.clear();
 
     try {
       for await (const update of queue) {
@@ -901,6 +1077,11 @@ export class AntigravityGateway {
         if (raw.sessionUpdate === "tool_call_update" && typeof raw.toolCallId === "string") {
           toolCalls.set(raw.toolCallId, normalized);
         }
+        // When Cursor natively renders tool cards for delegated cursor_host tools,
+        // suppress the duplicate synthetic MCP card emitted by ACP.
+        if (delegatedHostTools && isDelegatedHostToolUpdate(normalized)) {
+          continue;
+        }
         for (const adapted of adaptSessionUpdate(normalized as unknown as import("@agentclientprotocol/sdk").SessionUpdate)) {
           if (adapted.message) this.writeNdjson(response, { message: adapted.message });
           if (adapted.toolCallId && adapted.toolStep) {
@@ -910,11 +1091,13 @@ export class AntigravityGateway {
       }
 
       const result = await promptPromise;
+      const combinedSteps = [...active.nativeToolSteps.values(), ...toolSteps.values()];
+      active.nativeToolSteps.clear();
       const checkpoint = buildCheckpointData({
         runRequest,
         modelMetadata,
         assistantText: assistantText.join(""),
-        toolSteps: [...toolSteps.values()],
+        toolSteps: combinedSteps,
         startedAt,
         stopReason: result.stopReason,
       });
@@ -925,6 +1108,27 @@ export class AntigravityGateway {
     } finally {
       unsubscribe();
     }
+  }
+
+  private acceptHostToolResult(runId: string, body: Record<string, any>): boolean {
+    const active = this.activeRuns.get(runId);
+    const callId = typeof body.callId === "string" ? body.callId : "";
+    if (!active || !callId) return false;
+    const pending = active.pendingHostTools.get(callId);
+    if (!pending) return false;
+    active.pendingHostTools.delete(callId);
+    if (isRecord(body.toolStep)) {
+      active.nativeToolSteps.set(callId, body.toolStep);
+    }
+    pending.resolve({
+      ok: body.ok === true,
+      text: typeof body.text === "string" ? body.text : undefined,
+      result: isRecord(body.result) ? body.result : undefined,
+      error: typeof body.error === "string" ? body.error : undefined,
+      rejected: body.rejected === true,
+      toolStep: isRecord(body.toolStep) ? body.toolStep : undefined,
+    });
+    return true;
   }
 
   private acceptInput(runId: string, message: unknown): void {
@@ -1012,4 +1216,33 @@ function safeError(error: unknown): string {
 
 function isRecord(value: unknown): value is Record<string, any> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function isDelegatedHostToolUpdate(update: Record<string, any>): boolean {
+  if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") return false;
+  const candidates = [update.name, update.title].filter((item): item is string => typeof item === "string" && item.length > 0);
+  return candidates.some((candidate) => {
+    if (candidate.includes(`mcp_${HOST_BRIDGE_MCP_SERVER_NAME}_`) || candidate.includes(`${HOST_BRIDGE_MCP_SERVER_NAME}/`)) {
+      return true;
+    }
+    return HOST_TOOL_NAMES.some((tool) => candidate === tool);
+  });
+}
+
+function resolveDefaultMcpScriptPath(): string {
+  const candidates: string[] = [];
+  try {
+    if (typeof __dirname === "string") {
+      candidates.push(path.join(__dirname, "host-tool-mcp.mjs"));
+    }
+  } catch { /* ESM execution without __dirname */ }
+  try {
+    const dir = path.dirname(fileURLToPath(import.meta.url));
+    candidates.push(path.resolve(dir, "../acp/hostToolMcpServer.mjs"));
+    candidates.push(path.resolve(dir, "../../dist/host-tool-mcp.mjs"));
+  } catch { /* CJS bundle without import.meta.url */ }
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return candidates[0] ?? path.resolve("dist", "host-tool-mcp.mjs");
 }

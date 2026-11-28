@@ -1,13 +1,15 @@
 import * as vscode from "vscode";
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { promises as fs } from "node:fs";
 import { homedir } from "node:os";
-import { platformPaths, resolveAgyExecutable, resolveNodeExecutable, bundledNodePath, probeDirectoryWritable, powershellQuote, installationKey, samePath } from "./platform.ts";
+import { platformPaths, resolveAgyExecutable, resolveNodeExecutable, bundledNodePath, probeDirectoryWritable, powershellQuote, installationKey, samePath, scheduleCursorRestart } from "./platform.ts";
 import path from "node:path";
+import { promisify } from "node:util";
 import { buildLoginCommand, ensureCli, inspectCli, type CliResult } from "./cliSetup.js";
 import { AntigravityGateway } from "./gateway/AntigravityGateway.js";
 import { CursorCompatibility } from "./cursor/compat.js";
 import { ManagementView, VIEW_ID, type PatchState } from "./ui/ManagementView.js";
+import { actions } from "./ui/managementActions.js";
 
 let activeGateway: AntigravityGateway | undefined;
 let loginTerminal: vscode.Terminal | undefined;
@@ -31,9 +33,12 @@ function createCompatibility(context: vscode.ExtensionContext, allowOriginalApp 
   };
 }
 
-async function readPatchState(service: CursorCompatibility): Promise<"enabled" | "disabled" | "partial"> {
-  const targets = await service.anchors();
-  if (!targets.length) throw new Error("当前 Cursor 安装中没有找到可兼容的 Workbench 文件。");
+async function readPatchState(
+  service: CursorCompatibility,
+  inspected?: Awaited<ReturnType<CursorCompatibility["anchors"]>>,
+): Promise<"enabled" | "disabled" | "partial"> {
+  const targets = inspected ?? await service.anchors();
+  if (!targets.some(target => target.kind === "desktop")) throw new Error("当前 Cursor 安装中没有找到可兼容的 Desktop Workbench 文件。");
   const invalid = targets.filter((target) => !target.ok);
   if (invalid.length) {
     throw new Error(
@@ -42,14 +47,16 @@ async function readPatchState(service: CursorCompatibility): Promise<"enabled" |
     );
   }
   const patched = targets.filter((target) => target.adapter).length;
-  if (patched === targets.length) return "enabled";
+  // Workbench-only installs from the previous candidate still route models.
+  // Report the missing provider upgrade separately from a torn Workbench patch.
+  if (targets.every(target => target.adapter || target.kind === "agent-host" || target.kind === "picker-ui")) return "enabled";
   if (patched === 0) return "disabled";
   return "partial";
 }
 
-async function offerReload(message: string): Promise<void> {
-  void vscode.window.showInformationMessage(message, "退出 Cursor").then(choice => {
-    if (choice === "退出 Cursor") void vscode.commands.executeCommand("workbench.action.quit");
+function offerRestart(message: string): void {
+  void vscode.window.showInformationMessage(message, "重启 Cursor").then(choice => {
+    if (choice === "重启 Cursor") void vscode.commands.executeCommand(actions.reload);
   });
 }
 
@@ -122,7 +129,7 @@ async function runWindowsElevatedCompatibility(
   context: vscode.ExtensionContext,
   action: "install" | "restore",
   paths: ReturnType<typeof createCompatibility>,
-): Promise<void> {
+): Promise<string> {
   const nodePath = resolveNodeExecutable(paths.appRoot);
   const helperPath = context.asAbsolutePath(path.join("dist", "installer.cjs"));
   const rendererPath = context.asAbsolutePath(path.join("dist", "renderer.js"));
@@ -183,7 +190,7 @@ async function runWindowsElevatedCompatibility(
     child.once("close", (code) => resolve({ code, stdout, stderr }));
   });
 
-  if (result.code === 0) return;
+  if (result.code === 0) return result.stdout.trim();
   if (result.code === 1223 || /user canceled|operation was canceled|cancelled by the user/i.test(result.stderr)) {
     throw new Error("已取消 Windows 管理员授权，Cursor 原文件未修改。");
   }
@@ -197,10 +204,9 @@ async function runPrivilegedCompatibility(
   context: vscode.ExtensionContext,
   action: "install" | "restore",
   paths: ReturnType<typeof createCompatibility>,
-): Promise<void> {
+): Promise<string> {
   if (process.platform === "win32") {
-    await runWindowsElevatedCompatibility(context, action, paths);
-    return;
+    return runWindowsElevatedCompatibility(context, action, paths);
   }
   if (process.platform !== "darwin") {
     throw new Error("当前系统不支持对 Cursor 安装目录进行管理员授权修改。");
@@ -226,11 +232,8 @@ async function runPrivilegedCompatibility(
   ];
   const command = args.map(shellQuote).join(" ");
   const script = "do shell script " + appleScriptQuote(command) + " with administrator privileges";
-  const result = spawnSync("/usr/bin/osascript", ["-e", script], { encoding: "utf8" });
-  if (result.error) throw result.error;
-  if (result.status !== 0) {
-    throw new Error((result.stderr || result.stdout || "未完成管理员授权，Cursor 未更改。").trim());
-  }
+  const { stdout } = await promisify(execFile)("/usr/bin/osascript", ["-e", script], { encoding: "utf8" });
+  return stdout.trim();
 }
 
 async function installRecoveryTool(
@@ -314,12 +317,39 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     context.globalStorageUri.fsPath,
     vscode.env.appRoot,
     async () => { await context.globalState.update("servicePaused", true); },
+    context.asAbsolutePath(path.join("dist", "host-tool-mcp.mjs")),
   );
   activeGateway = gateway;
   let patch: PatchState = "checking";
   let reload = false;
   let cli: CliResult = { status: "checking" };
-  const panel = new ManagementView(() => ({ ...gateway.panelStatus, patch, reload, cli, version: "1.2.4" }), context.asAbsolutePath("media/management.html"));
+  const panel = new ManagementView(() => ({ ...gateway.panelStatus, patch, reload, cli, version: "1.3.0" }), context.asAbsolutePath("media/management.html"));
+  let restartPending = false;
+  context.subscriptions.push(vscode.commands.registerCommand(actions.reload, async () => {
+    if (!reload || restartPending) return;
+    restartPending = true;
+    try {
+      const workspace = vscode.workspace.workspaceFile ??
+        (vscode.workspace.workspaceFolders?.length === 1 ? vscode.workspace.workspaceFolders[0].uri : undefined);
+      const glass = (await vscode.commands.getCommands()).includes("workbench.action.devGetGlassActiveComposerDataForTesting");
+      const child = await scheduleCursorRestart({
+        appRoot: vscode.env.appRoot,
+        helperPath: context.asAbsolutePath("dist/restart-cursor.mjs"),
+        storagePath: context.globalStorageUri.fsPath,
+        extensionsPath: path.dirname(context.extensionPath),
+        workspacePath: workspace?.scheme === "file" ? workspace.fsPath : undefined,
+        glass,
+      });
+      if (!child) { restartPending = false; return; }
+      child.once("exit", () => { restartPending = false; });
+      await vscode.commands.executeCommand("workbench.action.quit");
+    } catch (error) {
+      restartPending = false;
+      const message = error instanceof Error ? error.message : String(error);
+      output.appendLine("Cursor restart failed: " + message);
+      void vscode.window.showErrorMessage("无法重启 Cursor：" + message);
+    }
+  }));
   context.subscriptions.push(panel, vscode.window.registerWebviewViewProvider(VIEW_ID, panel, { webviewOptions: { retainContextWhenHidden: false } }));
   // Cursor can hide the Activity Bar in its Agent-oriented layout. The native
   // status item provides the same one-click entry without changing that layout.
@@ -447,6 +477,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       output.appendLine("Workbench integration: " + patchState);
       const revisions = await paths.service.runtimeRevisions();
       output.appendLine("Embedded renderer revisions: " + revisions.installed.map(t => t.kind + "=" + (t.revision ?? "unknown")).join(", ") + "; expected=" + revisions.expected);
+      if (revisions.agentExecUpgradeNeeded) output.appendLine("Native Agent Exec provider upgrade pending. Restore Cursor and re-enable integration to install it.");
       output.appendLine("Native picker: controlled by Cursor. ACP connection and patch presence do not establish native model selection or a completed native turn.");
       output.appendLine("App root: " + paths.appRoot);
       output.appendLine("Official CLI: " + cli.status + (cli.version ? " · " + cli.version : "") + (cli.detail ? " · " + cli.detail : ""));
@@ -477,17 +508,36 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const enableCommand = vscode.commands.registerCommand("antigravityCursor.enableIntegration", async () => {
     if (setupPending || !(await requireCli())) return;
     const confirmation = await vscode.window.showWarningMessage(
-      "启用后会在当前 Cursor 安装目录内修改 Desktop / Glass Workbench 资源和 product.json，让 Antigravity 模型进入原生模型选择器。原文件会先备份，可随时使用“恢复 Cursor”撤销；不会替换 Cursor 程序或修改其源码。",
+      "启用后会备份并更新当前 Cursor 的 Workbench、适用的内置 Agent Host 资源和 product.json，用于模型接入和原生工具执行。可通过“恢复 Cursor”撤销。",
       { modal: true },
       "启用原生模型",
     );
     if (confirmation !== "启用原生模型") return;
 
+    const started = performance.now();
+    let account: Promise<boolean> | undefined;
+    const timed = async <T>(stage: string, operation: () => Promise<T>): Promise<T> => {
+      const before = performance.now();
+      try { return await operation(); }
+      finally { output.appendLine(`Enable ${stage}: ${Math.round(performance.now() - before)} ms`); }
+    };
     try {
       const paths = createCompatibility(context, true);
-      const state = await readPatchState(paths.service);
+      const destinations = [...paths.service.targetFiles(), path.join(paths.appRoot, "product.json")];
+      const writable = await timed("write access", async () => (
+        await Promise.all(destinations.filter((file, index) =>
+          destinations.findIndex(other => samePath(path.dirname(file), path.dirname(other))) === index,
+        ).map(canWriteDirectory))
+      ).every(Boolean));
+      const inspected = await timed("preflight", async () => writable || await paths.service.hasWorkbenchRuntime()
+        ? paths.service.inspectTargets()
+        : undefined);
+      const state = inspected ? await readPatchState(paths.service, inspected) : "disabled";
       patch = state;
       if (state === "enabled") {
+        if ((await paths.service.runtimeRevisions()).agentExecUpgradeNeeded) {
+          throw new Error("当前已启用模型接入。请先恢复 Cursor，再重新启用以更新原生工具执行器。");
+        }
         await gateway.start();
         await context.globalState.update("servicePaused", false);
         void vscode.window.showInformationMessage("Antigravity 原生模型接入已启用，服务已启动。");
@@ -497,45 +547,37 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         throw new Error("检测到不完整的 Workbench 补丁。请先执行“恢复 Cursor”，再重新启用。");
       }
 
-      const config = await gateway.start(false, true);
-      let accountReady = false;
-      try {
-        const models = await gateway.refreshCatalogue(true);
-        accountReady = models.length > 0;
-      } catch (error) {
+      const config = await timed("local gateway", () => gateway.start(false, true));
+      account = timed("account catalogue", async () => (await gateway.refreshCatalogue(true)).length > 0).catch(error => {
         output.appendLine("Antigravity account not yet ready: " + (error instanceof Error ? error.message : String(error)));
-      }
-      // Local installation is independent of network/login, but a provider
-      // that has never connected must not be activated or invent model access.
-      if (!accountReady) await gateway.stop();
-      const plan = await paths.service.plan(config);
-      if (!plan.targets.length) throw new Error("没有可安装的 Workbench 目标文件。");
-      const writable = await canWriteDirectory(plan.targets[0].path);
+        return false;
+      });
       if (writable) {
-        await paths.service.install(plan);
+        const plan = await timed("compatibility plan", () => paths.service.plan(config, inspected));
+        await timed("backup, install and hash verification", () => paths.service.install(plan));
         output.appendLine("Workbench compatibility installed with the current user account.");
       } else {
-        await runPrivilegedCompatibility(context, "install", paths);
+        const helperLog = await timed("administrator install", () => runPrivilegedCompatibility(context, "install", paths));
+        if (helperLog) output.appendLine(helperLog);
         output.appendLine("Workbench compatibility installed with administrator authorization.");
       }
-      if (await readPatchState(paths.service) !== "enabled") {
-        throw new Error("补丁写入后未通过完整性复验。");
-      }
+      patch = "enabled"; reload = true; panel.publish();
+      const accountReady = await account;
+      if (!accountReady) await gateway.stop();
       await context.globalState.update("servicePaused", !accountReady);
       output.appendLine("Backups: " + paths.storagePath);
-      patch = "enabled"; reload = true; panel.publish();
-      await offerReload(accountReady ? "原生模型接入已启用，请完全退出并重新打开 Cursor。" : "原生接入已安装，服务暂停。重开 Cursor 后可登录 Antigravity 并启动服务。");
+      offerRestart(accountReady ? "原生模型接入已启用。点击重启 Cursor 使变更生效。" : "原生接入已安装，服务已暂停。点击重启 Cursor 使变更生效，登录后可启动服务。");
     } catch (error) {
-      try {
-        const currentState = await readPatchState(createCompatibility(context, true).service);
-        if (currentState !== "enabled") await gateway.stop();
-      } catch {
+      if (account) {
+        await account;
         await gateway.stop().catch(() => undefined);
       }
       const message = error instanceof Error ? error.message : String(error);
       output.appendLine("Enabling Antigravity integration failed: " + message);
       output.show(true);
       void vscode.window.showErrorMessage("启用失败：" + message);
+    } finally {
+      output.appendLine(`Enable total: ${Math.round(performance.now() - started)} ms`);
     }
   });
   context.subscriptions.push(enableCommand);
@@ -556,7 +598,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     try {
       await gateway.stop();
       await context.globalState.update("servicePaused", true);
-      void vscode.window.showInformationMessage("Antigravity 服务已停止，已恢复 Cursor 原生模型。对话历史保留。");
+      void vscode.window.showInformationMessage("Antigravity 服务已停止。Cursor 原生模型仍可使用。");
     } catch (error) { void vscode.window.showErrorMessage("停止失败：" + (error instanceof Error ? error.message : String(error))); }
   });
   context.subscriptions.push(startService, stopService);
@@ -564,7 +606,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const restoreCommand = vscode.commands.registerCommand("antigravityCursor.restoreCursor", async () => {
     if (setupPending) return;
     const confirmation = await vscode.window.showWarningMessage(
-      "将使用本扩展保存的备份恢复当前 Cursor 的 Workbench 资源和 product.json，移除 Antigravity 原生模型接入。不会删除 Cursor 设置、项目文件或对话记录。",
+      "将使用本扩展保存的备份恢复当前 Cursor 的 Workbench、已变更的 Agent Host 资源和 product.json，移除 Antigravity 接入。Cursor 设置、项目文件和对话记录会保留。",
       { modal: true },
       "恢复 Cursor",
     );
@@ -582,7 +624,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       if (!targetFile && await paths.service.hasInstalledMarkers()) throw new Error("Bridge recovery record is missing.");
       await gateway.stop();
       await context.globalState.update("servicePaused", true);
-      const writable = !targetFile || await canWriteDirectory(targetFile);
+      const restoreFiles = paths.service.targetFiles().filter(file =>
+        journal?.targets?.some(target => typeof target.file === "string" && samePath(file, target.file)));
+      const writable = !restoreFiles.length || (await Promise.all([
+        ...restoreFiles,
+        path.join(paths.appRoot, "product.json"),
+      ].map(canWriteDirectory))).every(Boolean);
       if (writable) {
         const restored = await paths.service.restore();
         if (!restored) {
@@ -597,7 +644,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       if (await paths.service.hasInstalledMarkers()) throw new Error("Bridge modifications remain after recovery.");
       output.appendLine("Cursor Workbench restored from the verified original backup.");
       patch = await readPatchState(paths.service).catch(() => "unsupported" as const); reload = true; panel.publish();
-      await offerReload("Cursor 已恢复原始 Workbench。请完全退出并重新打开 Cursor。");
+      offerRestart("Cursor 已恢复原版。点击重启 Cursor 使变更生效。");
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       output.appendLine("Cursor restore failed: " + message);
@@ -622,9 +669,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       // An extension update does not replace already embedded Workbench JS.
       // Keep existing service usable and surface a precise recovery path.
       void paths.service.runtimeRevisions().then(revisions => {
-        if (!revisions.outdated) return;
-        output.appendLine("Installed Workbench renderer is older/different: " + revisions.installed.map(t => t.kind + "=" + (t.revision ?? "unknown")).join(", ") + "; expected=" + revisions.expected);
-        void vscode.window.showWarningMessage("当前 Workbench 接入代码与插件版本不一致。请先恢复 Cursor，重启后重新启用接入。", "恢复 Cursor").then(choice => {
+        if (!revisions.outdated && !revisions.agentExecUpgradeNeeded) return;
+        if (revisions.outdated) output.appendLine("Installed Workbench renderer is older/different: " + revisions.installed.map(t => t.kind + "=" + (t.revision ?? "unknown")).join(", ") + "; expected=" + revisions.expected);
+        const message = revisions.agentExecUpgradeNeeded
+          ? "当前接入缺少原生工具执行器更新。请先恢复 Cursor，重启后重新启用接入。"
+          : "当前 Workbench 接入代码与插件版本不一致。请先恢复 Cursor，重启后重新启用接入。";
+        void vscode.window.showWarningMessage(message, "恢复 Cursor").then(choice => {
           if (choice === "恢复 Cursor") void vscode.commands.executeCommand("antigravityCursor.restoreCursor");
         });
       }).catch(() => undefined);

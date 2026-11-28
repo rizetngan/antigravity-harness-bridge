@@ -33,7 +33,7 @@
   }
   function isCustom(value) {
     const run = runRequestOf(value);
-    return modelIds(run).some(id => id.startsWith(prefix));
+    return modelIds(run)[0]?.startsWith(prefix) === true;
   }
   function resolveModelSelection(modelId, models = []) {
     let raw = String(modelId || '').trim();
@@ -87,11 +87,10 @@
   function sanitizeRun(value, models = []) {
     const run = runRequestOf(value);
     if (!run) return value;
-    const candidates = modelIds(run);
-    const bridgeId = candidates.find(id => id.startsWith(prefix));
+    const modelId = modelIds(run)[0] || '';
+    const bridgeId = modelId.startsWith(prefix) ? modelId : undefined;
     const selection = bridgeId ? resolveModelSelection(bridgeId, models) : undefined;
     const requested = run.requestedModel || {};
-    const modelId = bridgeId || candidates[0] || '';
     const normalizedId = selection ? prefix + selection.variant.id : modelId;
     const parameters = sanitizeParameters(requested.parameters, selection?.parameters || []);
     const displayName = selection
@@ -189,14 +188,13 @@
       const request = runRequestOf(value);
       if (request) trace('AgentService.run request item', { keys: Object.keys(value || {}), modelIds: modelIds(request), custom: isCustom(value) });
       if (!request) { buffered.push(next.value); continue; }
-      if (!isCustom(value) && providerActive) throw new Error('Antigravity mode is active. Select an Antigravity model or stop the service.');
-      if (isCustom(value) && !providerActive) throw new Error('Antigravity service is stopped.');
       if (!isCustom(value)) { trace('AgentService.run passthrough', { reason: 'non_antigravity_model', modelIds: modelIds(request) }); yield* original(combined([...buffered, next.value], iterator), options); return; }
+      if (!providerActive) throw new Error('Antigravity service is stopped. Start it and try again.');
       initial = value;
       break;
     }
 
-    const catalog = await getCatalogue().catch(() => ({ models: [] }));
+    const catalog = await getTurnCatalogue();
     const first = sanitizeRun(initial, catalog.models || []);
     const id = crypto.randomUUID(), controller = new AbortController();
     const abort = () => controller.abort(options.signal?.reason);
@@ -287,22 +285,26 @@
     }).join(' ');
   }
   function bridgeModelDisplayName(model, variant) {
-    return prettyModelName(model) + (variant?.label ? ' ' + variant.label : '') + '\u00b7Antigravity';
+    return prettyModelName(model) + (variant?.label ? ' ' + variant.label : '');
   }
   function effortDisplayName(value) {
     return ({ minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' })[value] || value;
   }
   function modelEntries(models, agent = false) {
     const entries = [];
-    for (const model of models) {
+    const order = config.preferredModelKeys || [];
+    const rank = model => {
+      const keys = [model.id, model.name].map(value => String(value || '').toLowerCase().replace(/[^a-z0-9]/g, ''));
+      const position = order.findIndex(key => keys.includes(key));
+      return position < 0 ? order.length : position;
+    };
+    for (const model of [...models].sort((left, right) => rank(left) - rank(right))) {
       const variants = Array.isArray(model.variants) && model.variants.length
         ? model.variants : [{ id: model.id, label: '', thinking: false, agentic: false }];
       for (const variant of variants) {
         const id = prefix + variant.id;
-        // Cursor shows variant.displayName in the picker and displayNameOutsidePicker in the
-        // input box. Both must carry the model name; the effort label alone reads as a model.
-        const shortName = bridgeModelDisplayName(model, variant);
-        const displayName = shortName;
+        const displayName = bridgeModelDisplayName(model, variant);
+        const shortName = displayName + '\u00b7Antigravity';
         if (agent) {
           entries.push({
             modelId: id, displayModelId: id, displayName, displayNameShort: displayName,
@@ -341,7 +343,9 @@
           ...(Number.isFinite(model.contextWindow) ? { contextTokenLimit: model.contextWindow } : {}),
           supportsPlanMode: model.supportsPlanMode !== false,
           supportsCmdK: false, vendorName: 'Antigravity',
-          namedModelSectionIndex: entries.length + 1,
+          modelPickerBadges: [{ label: 'Antigravity', variant: 2, dismissOnSelection: false }],
+          // Cursor sorts named sections numerically and retains row order within a section.
+          namedModelSectionIndex: -2147483648,
           parameterDefinitions, variants: modelVariants,
           legacySlugs: [], idAliases: [],
         });
@@ -383,58 +387,54 @@
     } catch { return []; }
   }
   let cachedModels = loadCachedModels();
-  let pickerModels = modelEntries(cachedModels), pickerSignature = JSON.stringify(modelEntries(cachedModels)), modelService, stopped = false, catalogueTimer;
+  let pickerModels = modelEntries(cachedModels), pickerSignature = JSON.stringify(pickerModels), modelService, stopped = false, catalogueTimer;
   let catalogueStatus = 'connecting';
   const modeKey = catalogueStorageKey + '.provider';
-  const preferencesKey = catalogueStorageKey + '.preferences';
-  // The persisted intent is authoritative during temporary loss of the listener.
+  // An unavailable catalogue does not change the user's start/stop setting.
   let providerActive = true;
   try { providerActive = globalThis.localStorage?.getItem(modeKey) !== 'cursor'; } catch {}
   let modeKnown = false;
-  let nativeBase = [], preferencePending = true, preferenceScheduled = false;
   function isBridgeModel(model) { return String(model?.name || model?.modelId || '').startsWith(prefix); }
-  function filterVisibleModels(models) { return models.filter(model => isBridgeModel(model) === providerActive); }
+  const showBridgeModels = () => providerActive && catalogueStatus !== 'unavailable';
+  function filterVisibleModels(models) {
+    const native = models.filter(model => !isBridgeModel(model));
+    return showBridgeModels() ? models.filter(isBridgeModel).concat(native) : native;
+  }
   function preferredVisibleIds(ids, models) {
-    if (!providerActive || !Array.isArray(ids)) return ids;
-    return [...new Set([...ids, ...models.filter(m => isBridgeModel(m) && m.defaultOn).map(m => m.name)])];
+    if (!showBridgeModels() || !Array.isArray(ids)) return ids;
+    const visible = new Set(models.filter(m => isBridgeModel(m) && m.defaultOn).map(m => m.name));
+    return [...new Set([...pickerModels.filter(m => visible.has(m.name)).map(m => m.name), ...visible, ...ids])];
   }
-  function schedulePreferenceRestore() {
-    if (!modeKnown || !preferencePending || preferenceScheduled || !modelService || (providerActive && !pickerModels.length)) return;
-    preferenceScheduled = true;
-    Promise.resolve().then(() => { preferenceScheduled = false; if (!preferencePending) return; preferencePending = false; rememberGlobalSelection(); });
-  }
-  function rememberGlobalSelection() {
-    const service = modelService;
-    if (!service?.getStoredModelConfig || !service?.setModelConfig) return;
-    try {
-      const current = service.reactiveStorageService?.applicationUserPersistentStorage?.aiSettings?.modelConfig?.composer || service.getStoredModelConfig('composer');
-      const id = current?.selectedModels?.[0]?.modelId || current?.modelName;
-      if (!id || typeof id !== 'string') return;
-      const currentMode = id.startsWith(prefix) ? 'bridge' : 'cursor';
-      const targetMode = providerActive ? 'bridge' : 'cursor';
-      let prefs = {};
-      try { prefs = JSON.parse(globalThis.localStorage?.getItem(preferencesKey) || '{}') || {}; } catch {}
-      prefs[currentMode] = { modelName: current.modelName, selectedModels: current.selectedModels, maxMode: current.maxMode };
-      try { globalThis.localStorage?.setItem(preferencesKey, JSON.stringify(prefs)); } catch {}
-      if (currentMode === targetMode) return;
-      const available = providerActive ? pickerModels : nativeBase;
-      const remembered = prefs[targetMode];
-      const candidate = remembered?.selectedModels?.[0]?.modelId || remembered?.modelName;
-      if (candidate && available.some(m => availableModelNames([m]).includes(candidate))) {
-        service.setModelConfig('composer', remembered); return;
+  function orderPickerGroups(groups) {
+    const lastBridge = groups.findLastIndex(group => group.items.some(isBridgeModel));
+    const auto = groups.findIndex(group => group.items.includes('auto'));
+    if (auto < 0 || auto >= lastBridge) return groups;
+    const source = groups[auto];
+    const autoGroup = source.items.length === 1 ? source : { id: source.id + '-auto', items: ['auto'] };
+    return groups.flatMap((group, index) => {
+      if (index === auto) {
+        const items = group.items.filter(item => item !== 'auto');
+        return items.length ? [{ ...group, items }] : [];
       }
-      const first = providerActive ? available.find(m => m.defaultOn) : available.find(m => m.name === 'default') || available.find(m => m.defaultOn);
-      if (!first) return;
-      const variant = first.variants?.find(v => v.isDefaultNonMaxConfig);
-      service.setModelConfig('composer', { modelName: first.name, selectedModels: [{ modelId: first.name, parameters: variant?.parameterValues || [] }], maxMode: false });
-    } catch (error) { trace('global selection restore skipped', { reason: String(error?.message || error) }); }
+      if (index === lastBridge) return [group, autoGroup];
+      return [group];
+    });
+  }
+  async function getTurnCatalogue() {
+    try {
+      const catalog = await getCatalogue();
+      if (catalog.enabled === false) throw new Error('Antigravity service is stopped. Start it and try again.');
+      return catalog;
+    } catch (error) {
+      if (error?.name !== 'TypeError' && error?.name !== 'TimeoutError') throw error;
+      throw new Error('Antigravity service is unavailable. Check the connection and try again.', { cause: error });
+    }
   }
   function updateMode(enabled) {
     const changed = !modeKnown || providerActive !== enabled;
     providerActive = enabled; modeKnown = true;
     try { globalThis.localStorage?.setItem(modeKey, enabled ? 'bridge' : 'cursor'); } catch {}
     if (changed) {
-      preferencePending = true;
       catalogue = undefined; catalogueAt = 0;
       modelService?.reactiveStorageService?.bumpAvailableModelsCatalogRevision?.();
       trace('provider mode changed', { provider: enabled ? 'antigravity' : 'cursor' });
@@ -458,6 +458,8 @@
   function updateCatalogueStatus(status) {
     if (status === catalogueStatus) return;
     catalogueStatus = status;
+    if (status === 'unavailable') catalogueAt = 0;
+    modelService?.reactiveStorageService?.bumpAvailableModelsCatalogRevision?.();
     trace('catalogue status changed', { status, modelCount: cachedModels.length });
   }
   async function syncPicker() {
@@ -467,7 +469,6 @@
       updateMode(state.enabled);
       if (!providerActive) {
         updateCatalogueStatus('paused');
-        schedulePreferenceRestore();
         return;
       }
       const value = await getCatalogue();
@@ -476,7 +477,6 @@
       try { globalThis.localStorage?.setItem(catalogueStorageKey, JSON.stringify({models:cachedModels})); } catch {}
       updatePicker(modelEntries(cachedModels), value.revision);
       updateCatalogueStatus('connected');
-      schedulePreferenceRestore();
     } catch {
       // Only an authenticated explicit stop changes the selected provider.
       // Network failures retain the last mode and never enable Cursor billing.
@@ -490,7 +490,7 @@
   // default execution strategy untouched for every other model.
   function isBridgeTurn(turn) {
     return modelIds({ requestedModel: turn?.runOptions?.requestedModel,
-      modelDetails: turn?.modelDetails }).some(id => id.startsWith(prefix));
+      modelDetails: turn?.modelDetails })[0]?.startsWith(prefix) === true;
   }
   const jsonNative = value => value?.toJson ? value.toJson({ emitDefaultValues: false, enumAsInteger: true }) : value;
   // Read only the current turn's native blob-store interface. Cursor owns the
@@ -499,6 +499,7 @@
     const refs = turn.conversationState?.turns || [];
     if (!Array.isArray(refs)) throw new Error('Antigravity: invalid Cursor history.');
     const entries = [];
+    const turnIndices = [];
     const selected = refs.slice(-24);
     if (selected.length && typeof turn.blobStore?.getBlob !== 'function') {
       throw new Error('Antigravity: native conversation history is unavailable.');
@@ -514,10 +515,11 @@
       return jsonNative(globalThis.__antigravityBridge.nativeType(type).fromBinary(bytes));
     }
     const shorten = value => typeof value === 'string' ? value.slice(0, 6000) : '';
-    for (const ref of selected) {
+    for (const [index, ref] of selected.entries()) {
       const native = await read('ConversationTurnStructure', ref);
       const agent = native.agentConversationTurn;
       if (!agent) continue; // Non-agent turns are not sent as conversational instructions.
+      turnIndices.push(refs.length - selected.length + index + 1);
       const user = await read('UserMessage', agent.userMessage);
       entries.push({ role: 'user', text: shorten(user.text), imageCount: Array.isArray(user.images) ? user.images.length : 0 });
       const text = [], tools = [];
@@ -531,7 +533,7 @@
       }
       entries.push({ role: 'assistant', text: shorten(text.join('\n')), toolResults: tools.slice(0, 30) });
     }
-    return { source: 'native-turns', totalTurns: refs.length, entries };
+    return { source: 'native-turns', totalTurns: refs.length, entries, turnIndices };
   }
   function executionContext(turn) {
     const options = turn?.resourceAccessor?.agentHostSessionOptionsBase;
@@ -542,6 +544,455 @@
     // The native host already resolved project/worktree routing. Do not add the
     // main worktree path or the gateway window's folders to these roots.
     return { kind: 'local', workspacePaths: [...options.workspacePaths] };
+  }
+  function tryNativeType(name) {
+    try { return globalThis.__antigravityBridge.nativeType(name); } catch { return undefined; }
+  }
+  function findNativeExecutor(turn, resourceName) {
+    const accessor = turn?.resourceAccessor;
+    if (!accessor || typeof accessor.entries !== 'function' || typeof accessor.get !== 'function') return undefined;
+    const expectedSymbol = Symbol.for('@anysphere/agent-exec/resource/' + resourceName);
+    const matches = [...accessor.entries()].filter(([resource]) =>
+      resource?.name === resourceName && resource.symbol === expectedSymbol);
+    if (matches.length !== 1) return undefined;
+    const executor = accessor.get(matches[0][0]);
+    return typeof executor?.execute === 'function' ? executor : undefined;
+  }
+  function discoverNativeHostTools(turn, execution) {
+    if (execution.kind !== 'local' || !turn?.ctx) return { tools: [], executors: {}, types: {} };
+    const executors = {
+      read: findNativeExecutor(turn, 'read-executor'),
+      write: findNativeExecutor(turn, 'write-executor'),
+      delete: findNativeExecutor(turn, 'delete-executor'),
+      shell: findNativeExecutor(turn, 'shell-executor'),
+      shellStream: findNativeExecutor(turn, 'shell-stream-executor'),
+      grep: findNativeExecutor(turn, 'grep-executor'),
+      ls: findNativeExecutor(turn, 'ls-executor'),
+      diagnostics: findNativeExecutor(turn, 'diagnostics-executor'),
+    };
+    const types = {
+      ReadArgs: tryNativeType('ReadArgs'),
+      WriteArgs: tryNativeType('WriteArgs'),
+      DeleteArgs: tryNativeType('DeleteArgs'),
+      ShellArgs: tryNativeType('ShellArgs'),
+      GrepArgs: tryNativeType('GrepArgs'),
+      LsArgs: tryNativeType('LsArgs'),
+      DiagnosticsArgs: tryNativeType('DiagnosticsArgs'),
+    };
+    const tools = [];
+    if (executors.read && types.ReadArgs) tools.push('read_file');
+    if (executors.write && types.WriteArgs) tools.push('write_file');
+    if (executors.read && executors.write && types.ReadArgs && types.WriteArgs) tools.push('edit_file');
+    if (executors.delete && types.DeleteArgs) tools.push('delete_file');
+    if ((executors.shellStream || executors.shell) && types.ShellArgs) tools.push('run_terminal_command');
+    if (executors.grep && types.GrepArgs) tools.push('grep_search');
+    if (executors.ls && types.LsArgs) tools.push('list_directory');
+    if (executors.diagnostics && types.DiagnosticsArgs) tools.push('read_lints');
+    return { tools, executors, types };
+  }
+  function formatSimpleDiff(beforeText, afterText) {
+    const beforeLines = beforeText.split(/\r?\n/);
+    const afterLines = afterText.split(/\r?\n/);
+    let start = 0;
+    while (start < beforeLines.length && start < afterLines.length && beforeLines[start] === afterLines[start]) start++;
+    let endBefore = beforeLines.length - 1;
+    let endAfter = afterLines.length - 1;
+    while (endBefore >= start && endAfter >= start && beforeLines[endBefore] === afterLines[endAfter]) {
+      endBefore--;
+      endAfter--;
+    }
+    const removed = beforeLines.slice(start, endBefore + 1);
+    const added = afterLines.slice(start, endAfter + 1);
+    const lines = [
+      `@@ -${start + 1},${removed.length} +${start + 1},${added.length} @@`,
+      ...removed.map(line => '-' + line),
+      ...added.map(line => '+' + line),
+    ];
+    return {
+      linesAdded: added.length,
+      linesRemoved: removed.length,
+      diffString: lines.join('\n').slice(0, 12000),
+    };
+  }
+  function formatLsTree(node, depth = 0, out = []) {
+    if (!node || out.length >= 400) return out;
+    const indent = '  '.repeat(depth);
+    const dirs = Array.isArray(node.childrenDirs) ? node.childrenDirs : [];
+    const files = Array.isArray(node.childrenFiles) ? node.childrenFiles : [];
+    for (const dir of dirs) {
+      const name = String(dir.absPath || '').split(/[\\/]/).filter(Boolean).pop() || String(dir.absPath || '');
+      out.push(indent + name + '/');
+      if (depth < 3) formatLsTree(dir, depth + 1, out);
+      if (out.length >= 400) break;
+    }
+    for (const file of files) {
+      if (file?.name) out.push(indent + file.name);
+      if (out.length >= 400) break;
+    }
+    return out;
+  }
+  function formatGrepResult(resultJson) {
+    const success = resultJson?.success;
+    if (!success) return JSON.stringify(resultJson ?? {});
+    const lines = [];
+    const buckets = Object.entries(success.workspaceResults || {});
+    for (const [root, union] of buckets) {
+      if (union?.files?.files?.length) {
+        for (const file of union.files.files) lines.push(file);
+      } else if (union?.content?.matches?.length) {
+        for (const fileMatch of union.content.matches) {
+          for (const m of fileMatch.matches || []) {
+            lines.push(`${fileMatch.file}:${m.lineNumber}: ${m.content}`);
+          }
+        }
+      } else if (union?.count) {
+        lines.push(`${root}: ${JSON.stringify(union.count)}`);
+      }
+    }
+    return lines.length ? lines.join('\n').slice(0, 60000) : 'No matches found.';
+  }
+  async function executeNativeHostTool(turn, nativeHost, request, emitInteraction, signal) {
+    const { callId, tool, args = {} } = request;
+    const { executors, types } = nativeHost;
+    const onAbort = () => { void turn.resourceAccessor?.cancelByToolCallId?.(callId)?.catch?.(() => {}); };
+    if (signal?.aborted) throw new Error('Cursor turn cancelled.');
+    signal?.addEventListener('abort', onAbort, { once: true });
+    const emitTool = async (phase, toolCall, relaxed = false) => {
+      await emitInteraction({
+        interactionUpdate: {
+          [phase]: { callId, modelCallId: 'antigravity', toolCall },
+        },
+      }, relaxed);
+    };
+    try {
+      if (tool === 'read_file') {
+        const readArgs = {
+          path: args.path,
+          ...(Number.isInteger(args.offset) ? { offset: args.offset } : {}),
+          ...(Number.isInteger(args.limit) ? { limit: args.limit } : {}),
+        };
+        await emitTool('toolCallStarted', { readToolCall: { args: readArgs } });
+        const raw = await executors.read.execute(turn.ctx, types.ReadArgs.fromJson({
+          path: args.path,
+          toolCallId: callId,
+          ...(Number.isInteger(args.offset) ? { offset: args.offset } : {}),
+          ...(Number.isInteger(args.limit) ? { limit: args.limit } : {}),
+        }, { ignoreUnknownFields: false }));
+        const c = raw?.result?.case;
+        const v = raw?.result?.value;
+        if (c === 'success' && v?.output?.case === 'content' && typeof v.output.value === 'string' && !v.redacted && !v.truncated) {
+          const content = v.output.value;
+          const totalLines = Number(v.totalLines || content.split(/\r?\n/).length);
+          const fileSize = Number(v.fileSize ?? v.sizeBytes ?? content.length);
+          const completed = {
+            readToolCall: {
+              args: readArgs,
+              result: { success: { path: v.path || args.path, content, isEmpty: content.length === 0, totalLines, fileSize } },
+            },
+          };
+          await emitTool('toolCallCompleted', completed, true);
+          return { ok: true, text: content, result: { path: v.path || args.path, totalLines, truncated: Boolean(v.truncated) }, toolStep: { toolCall: completed } };
+        }
+        const rejected = c === 'rejected' || c === 'permissionDenied';
+        const reason = v?.reason || v?.error || (c === 'fileNotFound' ? 'File not found.' : rejected ? 'Read permission denied in Cursor.' : 'Cursor native read failed.');
+        const completed = { readToolCall: { args: readArgs, result: { error: { errorMessage: String(reason) } } } };
+        await emitTool('toolCallCompleted', completed, true);
+        return { ok: false, rejected, error: String(reason), toolStep: { toolCall: completed } };
+      }
+
+      if (tool === 'write_file' || tool === 'edit_file') {
+        let beforeContent;
+        let nextContent = args.content;
+        if (tool === 'edit_file') {
+          const existing = await executors.read.execute(turn.ctx, types.ReadArgs.fromJson({
+            path: args.path,
+            toolCallId: callId + ':pre-read',
+          }, { ignoreUnknownFields: false }));
+          const read = existing?.result?.value;
+          if (existing?.result?.case !== 'success' || read?.output?.case !== 'content' ||
+              typeof read.output.value !== 'string' || read.redacted || read.truncated) {
+            const msg = existing?.result?.value?.reason || existing?.result?.value?.error || 'Could not read target file via Cursor native reader before edit.';
+            return { ok: false, rejected: existing?.result?.case === 'rejected' || existing?.result?.case === 'permissionDenied', error: String(msg) };
+          }
+          beforeContent = read.output.value;
+          const oldStr = args.old_string;
+          const newStr = args.new_string;
+          if (!oldStr || !beforeContent.includes(oldStr)) {
+            return { ok: false, error: 'old_string was not found in the current Cursor editor content.' };
+          }
+          if (!args.replace_all) {
+            const firstIdx = beforeContent.indexOf(oldStr);
+            if (beforeContent.indexOf(oldStr, firstIdx + oldStr.length) !== -1) {
+              return { ok: false, error: 'old_string matched multiple locations; provide more context or set replace_all=true.' };
+            }
+            nextContent = beforeContent.slice(0, firstIdx) + newStr + beforeContent.slice(firstIdx + oldStr.length);
+          } else {
+            nextContent = beforeContent.split(oldStr).join(newStr);
+          }
+        } else if (executors.read && types.ReadArgs) {
+          try {
+            const existing = await executors.read.execute(turn.ctx, types.ReadArgs.fromJson({
+              path: args.path,
+              toolCallId: callId + ':pre-read',
+            }, { ignoreUnknownFields: false }));
+            const read = existing?.result?.value;
+            if (existing?.result?.case === 'success' && read?.output?.case === 'content' && !read.redacted && !read.truncated) {
+              beforeContent = read.output.value;
+            }
+          } catch {}
+        }
+
+        await emitTool('toolCallStarted', { editToolCall: { args: { path: args.path } } });
+        const raw = await executors.write.execute(turn.ctx, types.WriteArgs.fromJson({
+          path: args.path,
+          fileText: nextContent,
+          toolCallId: callId,
+          returnFileContentAfterWrite: true,
+          confineToWorkspace: true,
+        }, { ignoreUnknownFields: false }));
+        const c = raw?.result?.case;
+        const v = raw?.result?.value;
+        if (c === 'success') {
+          const afterContent = typeof v?.fileContentAfterWrite === 'string' ? v.fileContentAfterWrite : nextContent;
+          const diff = formatSimpleDiff(beforeContent ?? '', afterContent);
+          const completed = {
+            editToolCall: {
+              args: { path: args.path },
+              result: {
+                success: {
+                  path: v?.path || args.path,
+                  ...(beforeContent !== undefined ? { beforeFullFileContent: beforeContent } : {}),
+                  afterFullFileContent: afterContent,
+                  linesAdded: diff.linesAdded,
+                  linesRemoved: diff.linesRemoved,
+                  diffString: diff.diffString,
+                },
+              },
+            },
+          };
+          await emitTool('toolCallCompleted', completed, true);
+          return {
+            ok: true,
+            text: `Successfully updated ${v?.path || args.path} (+${diff.linesAdded}/-${diff.linesRemoved} lines) via Cursor native write executor.`,
+            toolStep: { toolCall: completed },
+          };
+        }
+        const rejected = c === 'rejected' || c === 'permissionDenied';
+        const reason = v?.reason || v?.error || (rejected ? 'Write permission denied in Cursor.' : 'Cursor native write failed.');
+        const completed = {
+          editToolCall: {
+            args: { path: args.path },
+            result: rejected
+              ? { rejected: { path: args.path, reason: String(reason) } }
+              : { error: { path: args.path, error: String(reason) } },
+          },
+        };
+        await emitTool('toolCallCompleted', completed, true);
+        return { ok: false, rejected, error: String(reason), toolStep: { toolCall: completed } };
+      }
+
+      if (tool === 'delete_file') {
+        const deleteArgs = { path: args.path, toolCallId: callId };
+        await emitTool('toolCallStarted', { deleteToolCall: { args: deleteArgs } });
+        const raw = await executors.delete.execute(turn.ctx, types.DeleteArgs.fromJson(deleteArgs, { ignoreUnknownFields: false }));
+        const resJson = jsonNative(raw) || {};
+        const c = raw?.result?.case;
+        const completed = { deleteToolCall: { args: deleteArgs, result: resJson } };
+        await emitTool('toolCallCompleted', completed, true);
+        if (c === 'success') {
+          return { ok: true, text: `Deleted ${args.path} via Cursor native delete executor.`, toolStep: { toolCall: completed } };
+        }
+        const rejected = c === 'rejected' || c === 'permissionDenied';
+        const reason = raw?.result?.value?.reason || raw?.result?.value?.error || (rejected ? 'Delete permission denied in Cursor.' : 'Cursor native delete failed.');
+        return { ok: false, rejected, error: String(reason), toolStep: { toolCall: completed } };
+      }
+
+      if (tool === 'run_terminal_command') {
+        // Cursor's LocalShellStreamExecutor / LocalShellExecutor pass ShellArgs.timeout
+        // directly to setTimeout() in milliseconds (default 30_000 ms).
+        const timeoutMs = Number.isInteger(args.timeout) && args.timeout >= 1000 && args.timeout <= 600_000
+          ? args.timeout
+          : 60_000;
+        const shellArgsJson = {
+          command: args.command,
+          workingDirectory: args.workingDirectory,
+          timeout: timeoutMs,
+          toolCallId: callId,
+          isBackground: false,
+          skipApproval: false,
+          conversationId: turn.conversationId,
+          ...(args.description ? { description: args.description } : {}),
+        };
+        await emitTool('toolCallStarted', {
+          shellToolCall: {
+            args: shellArgsJson,
+            ...(args.description ? { description: args.description } : {}),
+          },
+        }, true);
+        const protoArgs = types.ShellArgs.fromJson(shellArgsJson, { ignoreUnknownFields: false });
+        let resultJson, ok = false, rejected = false, text = '', error = '';
+        if (executors.shellStream) {
+          let stdout = '', stderr = '', exitCode = 0, cwd = args.workingDirectory, aborted = false;
+          const startedAt = Date.now();
+          let rejectedReason, permDenied, sandboxError;
+          const stream = executors.shellStream.execute(turn.ctx, protoArgs);
+          for await (const chunk of stream) {
+            const ev = chunk?.event;
+            if (!ev) continue;
+            if (ev.case === 'stdout' && typeof ev.value?.data === 'string') {
+              stdout += ev.value.data;
+              await emitInteraction({
+                interactionUpdate: {
+                  toolCallDelta: {
+                    callId, modelCallId: 'antigravity',
+                    toolCallDelta: { shellToolCallDelta: { stdout: { content: ev.value.data } } },
+                  },
+                },
+              }, true).catch(() => {});
+            } else if (ev.case === 'stderr' && typeof ev.value?.data === 'string') {
+              stderr += ev.value.data;
+              await emitInteraction({
+                interactionUpdate: {
+                  toolCallDelta: {
+                    callId, modelCallId: 'antigravity',
+                    toolCallDelta: { shellToolCallDelta: { stderr: { content: ev.value.data } } },
+                  },
+                },
+              }, true).catch(() => {});
+            } else if (ev.case === 'exit') {
+              exitCode = Number(ev.value?.code ?? 0) | 0;
+              aborted = Boolean(ev.value?.aborted);
+              if (ev.value?.cwd) cwd = ev.value.cwd;
+            } else if (ev.case === 'rejected') {
+              rejected = true;
+              rejectedReason = ev.value?.reason || 'Terminal command rejected in Cursor.';
+            } else if (ev.case === 'permissionDenied') {
+              rejected = true;
+              permDenied = ev.value?.error || 'Terminal command permission denied in Cursor.';
+            } else if (ev.case === 'sandboxUnsupported') {
+              sandboxError = ev.value?.reason || 'Terminal sandbox policy is unsupported on this host.';
+            }
+          }
+          const elapsed = Date.now() - startedAt;
+          if (rejected) {
+            error = rejectedReason || permDenied || 'Terminal command rejected in Cursor.';
+            resultJson = { rejected: { command: args.command, workingDirectory: cwd, reason: error, isReadonly: false } };
+          } else if (sandboxError) {
+            error = sandboxError;
+            resultJson = { failure: { command: args.command, workingDirectory: cwd, exitCode: -1, signal: '', stdout, stderr: stderr || sandboxError, executionTime: elapsed, aborted: false } };
+          } else if (exitCode === 0 && !aborted) {
+            ok = true;
+            resultJson = { success: { command: args.command, workingDirectory: cwd, exitCode: 0, signal: '', stdout, stderr, executionTime: elapsed } };
+            text = `Exit code: 0\nWorking directory: ${cwd}\n${stdout ? 'STDOUT:\n' + stdout : ''}${stderr ? '\nSTDERR:\n' + stderr : ''}`.trim();
+          } else {
+            ok = true;
+            resultJson = { failure: { command: args.command, workingDirectory: cwd, exitCode, signal: '', stdout, stderr, executionTime: elapsed, aborted } };
+            text = `Exit code: ${exitCode}${aborted ? ' (aborted/timed out)' : ''}\nWorking directory: ${cwd}\n${stdout ? 'STDOUT:\n' + stdout : ''}${stderr ? '\nSTDERR:\n' + stderr : ''}`.trim();
+          }
+        } else {
+          const raw = await executors.shell.execute(turn.ctx, protoArgs);
+          resultJson = jsonNative(raw) || {};
+          const c = raw?.result?.case;
+          const v = raw?.result?.value;
+          if (c === 'success' || c === 'failure') {
+            ok = true;
+            text = `Exit code: ${v?.exitCode ?? 0}\nWorking directory: ${v?.workingDirectory || args.workingDirectory}\n${v?.stdout ? 'STDOUT:\n' + v.stdout : ''}${v?.stderr ? '\nSTDERR:\n' + v.stderr : ''}`.trim();
+          } else {
+            rejected = c === 'rejected' || c === 'permissionDenied';
+            error = String(v?.reason || v?.error || (rejected ? 'Terminal command rejected in Cursor.' : 'Cursor native shell execution failed.'));
+          }
+        }
+        const completed = {
+          shellToolCall: {
+            args: shellArgsJson,
+            result: resultJson,
+            ...(args.description ? { description: args.description } : {}),
+          },
+        };
+        await emitTool('toolCallCompleted', completed, true);
+        return ok
+          ? { ok: true, text: text.slice(0, 60000), toolStep: { toolCall: completed } }
+          : { ok: false, rejected, error, toolStep: { toolCall: completed } };
+      }
+
+      if (tool === 'grep_search') {
+        const grepArgsJson = {
+          pattern: args.pattern,
+          path: args.path,
+          ...(args.glob ? { glob: args.glob } : {}),
+          ...(args.outputMode ? { outputMode: args.outputMode } : {}),
+          ...(args.caseInsensitive ? { caseInsensitive: true } : {}),
+          ...(args.headLimit ? { headLimit: args.headLimit } : {}),
+          toolCallId: callId,
+        };
+        await emitTool('toolCallStarted', { grepToolCall: { args: grepArgsJson } }, true);
+        const raw = await executors.grep.execute(turn.ctx, types.GrepArgs.fromJson(grepArgsJson, { ignoreUnknownFields: false }));
+        const resJson = jsonNative(raw) || {};
+        const completed = { grepToolCall: { args: grepArgsJson, result: resJson } };
+        await emitTool('toolCallCompleted', completed, true);
+        if (raw?.result?.case === 'success') {
+          return { ok: true, text: formatGrepResult(resJson), toolStep: { toolCall: completed } };
+        }
+        return { ok: false, error: String(raw?.result?.value?.error || 'Cursor native grep failed.'), toolStep: { toolCall: completed } };
+      }
+
+      if (tool === 'list_directory') {
+        const lsArgsJson = {
+          path: args.path,
+          ...(Array.isArray(args.ignore) && args.ignore.length ? { ignore: args.ignore } : {}),
+          toolCallId: callId,
+        };
+        await emitTool('toolCallStarted', { lsToolCall: { args: lsArgsJson } }, true);
+        const raw = await executors.ls.execute(turn.ctx, types.LsArgs.fromJson(lsArgsJson, { ignoreUnknownFields: false }));
+        const resJson = jsonNative(raw) || {};
+        const completed = { lsToolCall: { args: lsArgsJson, result: resJson } };
+        await emitTool('toolCallCompleted', completed, true);
+        if (raw?.result?.case === 'success') {
+          const lines = formatLsTree(resJson.success?.directoryTreeRoot);
+          return { ok: true, text: lines.length ? lines.join('\n') : '(empty directory)', toolStep: { toolCall: completed } };
+        }
+        const rejected = raw?.result?.case === 'rejected';
+        return { ok: false, rejected, error: String(raw?.result?.value?.error || raw?.result?.value?.reason || 'Cursor native directory listing failed.'), toolStep: { toolCall: completed } };
+      }
+
+      if (tool === 'read_lints') {
+        await emitTool('toolCallStarted', { readLintsToolCall: { args: { paths: [args.path] } } }, true);
+        const raw = await executors.diagnostics.execute(turn.ctx, types.DiagnosticsArgs.fromJson({
+          path: args.path,
+          toolCallId: callId,
+        }, { ignoreUnknownFields: false }));
+        const resJson = jsonNative(raw) || {};
+        if (raw?.result?.case === 'success') {
+          const diags = resJson.success?.diagnostics || [];
+          const completed = {
+            readLintsToolCall: {
+              args: { paths: [args.path] },
+              result: {
+                success: {
+                  fileDiagnostics: [{ path: args.path, diagnosticsCount: diags.length }],
+                  totalFiles: 1,
+                  totalDiagnostics: diags.length,
+                },
+              },
+            },
+          };
+          await emitTool('toolCallCompleted', completed, true);
+          const summary = diags.length
+            ? diags.map(d => `[sev=${d.severity ?? ''}] L${d.range?.startLineNumber ?? 0}: ${d.message || ''}${d.source ? ' (' + d.source + ')' : ''}`).join('\n')
+            : 'No diagnostics found.';
+          return { ok: true, text: summary, toolStep: { toolCall: completed } };
+        }
+        const rejected = raw?.result?.case === 'rejected' || raw?.result?.case === 'permissionDenied';
+        const reason = String(raw?.result?.value?.error || raw?.result?.value?.reason || 'Cursor native diagnostics failed.');
+        const completed = { readLintsToolCall: { args: { paths: [args.path] }, result: { error: { errorMessage: reason } } } };
+        await emitTool('toolCallCompleted', completed, true);
+        return { ok: false, rejected, error: reason, toolStep: { toolCall: completed } };
+      }
+
+      return { ok: false, error: 'Unsupported native Cursor tool: ' + tool };
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+    }
   }
   async function executeBridgeTurn(turn) {
     const run = {
@@ -563,6 +1014,7 @@
     const abort = () => controller.abort(signal?.reason);
     if (signal?.aborted) abort(); else signal?.addEventListener('abort', abort, { once: true });
     active.add(controller);
+    const inFlightTools = new Set();
     let checkpointState = run.conversationState || {}, completed = false, hasCheckpoint = false;
     const base64 = bytes => { let text = ''; for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192)); return btoa(text); };
     async function store(type, value) {
@@ -573,7 +1025,12 @@
     }
     try {
       const Type = globalThis.__antigravityBridge.nativeType('AgentServerMessage');
-      const catalog = await getCatalogue();
+      const emitInteraction = async (payload, relaxed = false) => {
+        const parsed = Type.fromJson(payload, { ignoreUnknownFields: relaxed }).message;
+        if (parsed.case === 'interactionUpdate') await turn.interactionListener.sendUpdate(turn.ctx, parsed.value);
+        else throw new Error('Unsupported Antigravity interaction event: ' + parsed.case);
+      };
+      const catalog = await getTurnCatalogue();
       const history = await readVisibleHistory(turn);
       const first = sanitizeRun({ runRequest: run }, catalog.models || []);
       const user = run.action.userMessageAction.userMessage;
@@ -587,19 +1044,42 @@
           !catalog.models?.some(model => model.id === selectedId || model.variants?.some(variant => variant.id === selectedId))) {
         throw new Error('Antigravity model is not available in the current account catalogue.');
       }
-      trace('ACP strategy turn', { modelId: first.runRequest.requestedModel.modelId });
+      const execution = executionContext(turn);
+      const nativeHost = discoverNativeHostTools(turn, execution);
+      trace('ACP strategy turn', { modelId: first.runRequest.requestedModel.modelId, nativeTools: nativeHost.tools });
       turn.runOptions?.onNetworkPhaseStart?.();
-      const response = await call('/sessions/' + id + '/start', { first, history, execution: executionContext(turn) }, controller.signal);
+      const response = await call('/sessions/' + id + '/start', {
+        first,
+        history,
+        execution,
+        ...(nativeHost.tools.length ? { hostCapabilities: { nativeTools: nativeHost.tools } } : {}),
+      }, controller.signal);
       turn.runOptions?.onHeader?.(new Headers());
       for await (const item of ndjson(response)) {
         if (item.error) throw new Error(item.error);
         if (item.done) { completed = true; break; }
+        if (item.hostToolRequest) {
+          const req = item.hostToolRequest;
+          const task = (async () => {
+            let outcome;
+            try {
+              outcome = await executeNativeHostTool(turn, nativeHost, req, emitInteraction, controller.signal);
+            } catch (error) {
+              outcome = { ok: false, error: String(error?.message || error || 'Cursor native tool execution failed.') };
+            }
+            if (!controller.signal.aborted) {
+              await call('/sessions/' + id + '/tool-result', { callId: req.callId, ...outcome }, controller.signal).catch(() => {});
+            }
+          })();
+          inFlightTools.add(task);
+          void task.finally(() => inFlightTools.delete(task));
+          continue;
+        }
         if (item.message) {
-          const message = Type.fromJson(item.message, { ignoreUnknownFields: false }).message;
-          if (message.case === 'interactionUpdate') await turn.interactionListener.sendUpdate(turn.ctx, message.value);
-          else throw new Error('Unsupported Antigravity interaction event: ' + message.case);
+          await emitInteraction(item.message, false);
         }
         if (item.checkpoint) {
+          if (inFlightTools.size) await Promise.allSettled([...inFlightTools]);
           const data = item.checkpoint;
           const user = await store('UserMessage', { ...run.action.userMessageAction.userMessage, ...data.userMessage });
           const steps = [];
@@ -625,19 +1105,20 @@
     }
   }
   globalThis.__antigravityBridge = {
-    version: 18,
+    version: 22,
     isProviderActive: () => providerActive,
     filterVisibleModels,
     preferredVisibleIds,
+    orderPickerGroups,
+    pickerMenuWidth: (models, width) => showBridgeModels() && models?.some(isBridgeModel) ? Math.max(344, width ?? 0) : width,
     catalogueStatus: () => catalogueStatus,
     registeredModel,
     wrapExecutionStrategy(original) {
       return {
         executeTurn(turn) {
-          const bridge = isBridgeTurn(turn);
-          if (bridge && !providerActive) return Promise.reject(new Error('Antigravity service is stopped. Start it or explicitly select a Cursor model.'));
-          if (!bridge && providerActive) return Promise.reject(new Error('Antigravity mode is active. Select an Antigravity model or stop the service to use Cursor models.'));
-          return bridge ? executeBridgeTurn(turn) : original.executeTurn(turn);
+          if (!isBridgeTurn(turn)) return original.executeTurn(turn);
+          if (!providerActive) return Promise.reject(new Error('Antigravity service is stopped. Start it and try again.'));
+          return executeBridgeTurn(turn);
         },
         dispose() { return original.dispose?.(); },
       };
@@ -650,11 +1131,8 @@
       trace('model picker merged', { baseCount: base.length, antigravityCount: pickerModels.length });
       // Cursor switches its private-inference catalog from "off" to "loading"
       // during startup. That state must not suppress this independent Antigravity catalog.
-      nativeBase = base.filter(model => !isBridgeModel(model));
-      // Keep internal catalogue identities available for existing conversations;
-      // only presentation seams select the active provider.
-      schedulePreferenceRestore();
-      return nativeBase.concat(pickerModels);
+      // Keep Cursor's default order and cached identities for existing conversations.
+      return base.filter(model => !isBridgeModel(model)).concat(pickerModels);
     },
     wrapClient(client, service) {
       if (!['agent.v1.AgentService', 'aiserver.v1.AiService'].includes(service.typeName)) return client;
@@ -670,17 +1148,17 @@
         if (['availableModels', 'getUsableModels'].includes(name) && typeof original === 'function') {
           return async (...args) => {
             trace('model lookup invoked', { service: service.typeName, method: String(name), requestKeys: Object.keys(args[0] || {}), requestedCustomModelCount: Array.isArray(args[0]?.customModelIds) ? args[0].customModelIds.length : 0 });
+            if (!showBridgeModels()) return original(...args);
             let catalog;
             try { catalog = await getCatalogue(); } catch { return original(...args); }
             if (!providerActive || !catalog.enabled || !catalog.models?.length) return original(...args);
             const custom = modelResponse(service, name, catalog.models);
             let result;
             try { result = await original(...args); } catch { return custom; }
-            const existing = new Set((result.models || []).map(model => model.name || model.modelId));
-            for (const model of custom.models) if (!existing.has(model.name || model.modelId)) result.models.push(model);
+            const customIds = new Set(custom.models.map(model => model.name || model.modelId));
+            result.models = custom.models.concat((result.models || []).filter(model => !customIds.has(model.name || model.modelId)));
             if (service.typeName === 'aiserver.v1.AiService') {
-              if (!Array.isArray(result.modelNames)) result.modelNames = [];
-              for (const id of custom.modelNames || []) if (!result.modelNames.includes(id)) result.modelNames.push(id);
+              result.modelNames = [...new Set([...(custom.modelNames || []), ...(result.modelNames || [])])];
             }
             if (custom.useModelParameters && service.typeName === 'aiserver.v1.AiService') result.useModelParameters = true;
             trace('model lookup merged', {

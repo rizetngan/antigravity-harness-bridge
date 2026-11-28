@@ -57,24 +57,35 @@ export interface AntigravityCatalogue {
   defaultMode?: string;
 }
 
+export interface AntigravityAcpOptions {
+  cwd?: string;
+  agentName?: string;
+  clientCapabilities?: Record<string, any>;
+}
+
 export class AntigravityAcpProcess {
   private child?: ChildProcessWithoutNullStreams;
   private connection?: ClientConnection;
   private initialized?: InitializeResponse;
   private readonly updateListeners = new Set<(value: SessionNotification) => void>();
   private readonly clientHandlers?: AcpClientHandlerRegistrar;
+  private readonly options: AntigravityAcpOptions;
   private stderrTail = "";
 
-  constructor(clientHandlers?: AcpClientHandlerRegistrar) {
+  constructor(clientHandlers?: AcpClientHandlerRegistrar, options: AntigravityAcpOptions = {}) {
     this.clientHandlers = clientHandlers;
+    this.options = options;
   }
 
   async start(): Promise<InitializeResponse> {
     if (this.connection && this.initialized) return this.initialized;
 
     const executable = this.resolveExecutable();
-    const child = spawn(executable, ["acp", "--disable-telemetry"], {
-      cwd: homedir(),
+    const args = this.options.agentName
+      ? ["acp", "--agent", this.options.agentName, "--disable-telemetry"]
+      : ["acp", "--disable-telemetry"];
+    const child = spawn(executable, args, {
+      cwd: this.options.cwd ?? homedir(),
       stdio: ["pipe", "pipe", "pipe"],
       env: process.env,
       windowsHide: true,
@@ -106,8 +117,8 @@ export class AntigravityAcpProcess {
     try {
       this.initialized = await connection.agent.request("initialize", {
         protocolVersion: PROTOCOL_VERSION,
-        clientInfo: { name: "antigravity-cursor", version: "1.1.0" },
-        clientCapabilities: {
+        clientInfo: { name: "antigravity-cursor", version: "1.3.0" },
+        clientCapabilities: this.options.clientCapabilities ?? {
           fs: { readTextFile: true, writeTextFile: true },
           terminal: true,
         },

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { allowedAction, actions } from "../src/ui/managementActions.ts";
 const base={patch:"disabled",reload:false,version:"1.2.1",cli:{status:"ready"},running:false,connected:false,connecting:false,models:[],variants:0,active:0,borrowed:false};
 test("first enable, reload and restore have separate action states",()=>{
@@ -11,6 +12,12 @@ test("first enable, reload and restore have separate action states",()=>{
  assert.equal(allowedAction("stop",reload),false);
  assert.equal(allowedAction("restore",reload),false);
  assert.equal(allowedAction("restore",{...base,patch:"enabled"}),true);
+});
+test("restart uses the extension command and the panel presents the same action", () => {
+  assert.equal(actions.reload, "antigravityCursor.restartCursor");
+  const panel = readFileSync(new URL("../media/management.html", import.meta.url), "utf8");
+  assert.match(panel, /action="reload";actionText="重启 Cursor"/);
+  assert.match(panel, /reload:"正在重启…"/);
 });
 test("service switch, model refresh and login reflect gateway state",()=>{
  const stopped={...base,patch:"enabled"};

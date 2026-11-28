@@ -3,7 +3,9 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { promises as fs } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { promisify } from "node:util";
+import { setTimeout as delay } from "node:timers/promises";
 
 export function platformPaths(platform = process.platform, env = process.env, home = homedir()) {
   const p = platform === "win32" ? path.win32 : path.posix;
@@ -95,6 +97,176 @@ export function pathIdentity(value: string, platform = process.platform): string
 
 export function samePath(a: string, b: string, platform = process.platform): boolean {
   return pathIdentity(a, platform) === pathIdentity(b, platform);
+}
+
+export const cursorRestartTimeoutMs = 15_000;
+
+export async function reserveCursorRestart(lockPath: string): Promise<boolean> {
+  try {
+    const lock = await fs.open(lockPath, "wx", 0o600);
+    await lock.close();
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    return false;
+  }
+}
+
+export function windowsCommandLineArgs(commandLine: string): string[] {
+  const args: string[] = [];
+  const token = /[ \t]+|\\*"|[^\\" \t]+|\\+/g;
+  let value = "", quoted = false, started = false;
+  for (const [part] of commandLine.matchAll(token)) {
+    if (!quoted && /^[ \t]/.test(part)) {
+      if (started) args.push(value);
+      value = "";
+      started = false;
+      continue;
+    }
+    started = true;
+    if (part.endsWith('"')) {
+      const slashes = part.length - 1;
+      value += "\\".repeat(Math.floor(slashes / 2));
+      if (slashes % 2) value += '"';
+      else quoted = !quoted;
+    } else {
+      value += part;
+    }
+  }
+  if (started) args.push(value);
+  return args;
+}
+
+export function cursorRestartCommand(options: {
+  platform: NodeJS.Platform;
+  appRoot: string;
+  execPath: string;
+  launchArgs: string[];
+  workspacePath?: string;
+  glass?: boolean;
+}): { file: string; args: string[] } {
+  const { platform, appRoot, execPath, launchArgs, workspacePath, glass } = options;
+  const p = platform === "win32" ? path.win32 : path.posix;
+  const args: string[] = [];
+  for (const flag of ["--user-data-dir", "--extensions-dir", "--profile"]) {
+    const index = launchArgs.findIndex(arg => arg === flag || arg.startsWith(flag + "="));
+    if (index < 0) continue;
+    const value = launchArgs[index] === flag ? launchArgs[index + 1] : launchArgs[index].slice(flag.length + 1);
+    if (value && !value.startsWith("--")) args.push(flag, value);
+  }
+  if (glass || launchArgs.includes("--glass")) args.push("--glass");
+  if (launchArgs.includes("--new-window")) args.push("--new-window");
+  if (workspacePath) args.push(workspacePath);
+
+  if (platform === "win32" && /[\\/]resources[\\/]app$/i.test(appRoot)) {
+    const install = p.resolve(appRoot, "..", "..");
+    const file = /^cursor\.exe$/i.test(p.basename(execPath)) && samePath(p.dirname(execPath), install, platform)
+      ? execPath
+      : p.join(install, "Cursor.exe");
+    return { file, args };
+  }
+  if (platform === "darwin" && /\.app\/Contents\/Resources\/app$/.test(appRoot)) {
+    return { file: "/usr/bin/open", args: ["-n", "-a", p.resolve(appRoot, "..", "..", ".."), ...(args.length ? ["--args", ...args] : [])] };
+  }
+  throw new Error("无法识别当前 Cursor 的安装路径。");
+}
+
+export async function scheduleCursorRestart(options: {
+  appRoot: string;
+  helperPath: string;
+  storagePath: string;
+  extensionsPath?: string;
+  workspacePath?: string;
+  glass: boolean;
+}) {
+  const pid = Number(process.env.VSCODE_PID);
+  if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid || !processAlive(pid)) {
+    throw new Error("无法识别当前 Cursor 主进程。");
+  }
+
+  const run = promisify(execFile);
+  let launchArgs: string[];
+  if (process.platform === "win32") {
+    const shell = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    const script = '[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-CimInstance Win32_Process -Filter "ProcessId=' +
+      pid + '" | Select-Object ExecutablePath, CommandLine | ConvertTo-Json -Compress';
+    const { stdout } = await run(shell, ["-NoProfile", "-NonInteractive", "-Command", script], { windowsHide: true, timeout: 5_000 });
+    const main = JSON.parse(stdout) as { ExecutablePath: string; CommandLine: string };
+    const expected = cursorRestartCommand({ ...options, platform: "win32", execPath: process.execPath, launchArgs: [] });
+    if (!main.ExecutablePath || !samePath(main.ExecutablePath, expected.file) || !main.CommandLine) {
+      throw new Error("当前 Cursor 主进程与扩展安装路径不匹配。");
+    }
+    launchArgs = windowsCommandLineArgs(main.CommandLine).slice(1);
+  } else if (process.platform === "darwin") {
+    const { stdout } = await run("/bin/ps", ["-ww", "-p", String(pid), "-o", "command="], { timeout: 5_000 });
+    const bundle = path.resolve(options.appRoot, "..", "..", "..");
+    if (!stdout.trimStart().startsWith(bundle + "/Contents/MacOS/")) {
+      throw new Error("当前 Cursor 主进程与扩展安装路径不匹配。");
+    }
+    // ps flattens argv on macOS. Recover the directory values from the active
+    // extension/profile paths so spaces in isolation directories survive.
+    launchArgs = [];
+    const flags = stdout.slice(bundle.length);
+    const userData = /^(.*)\/User\/(?:profiles\/[^/]+\/)?globalStorage\/[^/]+$/.exec(options.storagePath)?.[1];
+    for (const [flag, value] of [
+      ["--user-data-dir", userData], ["--extensions-dir", options.extensionsPath],
+    ] as const) {
+      if (new RegExp("(?:^|\\s)" + flag + "(?=[=\\s]|$)").test(flags)) {
+        if (!value) throw new Error("无法定位当前 Cursor 的 " + flag + " 参数。");
+        launchArgs.push(flag, value);
+      }
+    }
+    for (const flag of ["--glass", "--new-window"]) {
+      if (new RegExp("(?:^|\\s)" + flag + "(?=\\s|$)").test(flags)) launchArgs.push(flag);
+    }
+  } else {
+    throw new Error("当前系统不支持自动重启 Cursor。");
+  }
+
+  const command = cursorRestartCommand({ ...options, platform: process.platform, execPath: process.execPath, launchArgs });
+  const restartDirectory = path.join(platformPaths().support, "restart");
+  await fs.mkdir(restartDirectory, { recursive: true });
+  await fs.access(options.helperPath);
+  const bundled = bundledNodePath(options.appRoot);
+  const separateNode = existsSync(bundled);
+  const lockPath = path.join(restartDirectory, pid + ".lock");
+  // Reserve before spawning so a late helper cannot race with the new Cursor.
+  if (!await reserveCursorRestart(lockPath)) return;
+  try {
+    const child = spawn(separateNode ? bundled : process.execPath, [
+      options.helperPath, String(pid), lockPath, command.file, ...command.args,
+    ], {
+      detached: true, stdio: "ignore", windowsHide: true,
+      env: separateNode ? process.env : { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+    });
+    await new Promise<void>((resolve, reject) => {
+      child.once("spawn", resolve);
+      child.once("error", reject);
+    });
+    child.unref();
+    return child;
+  } catch (error) {
+    await fs.unlink(lockPath).catch(() => undefined);
+    throw error;
+  }
+}
+
+export function processAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
+}
+
+export async function waitForCursorExit(
+  pid: number,
+  timeoutMs = cursorRestartTimeoutMs,
+  alive = processAlive,
+): Promise<boolean> {
+  const deadline = performance.now() + timeoutMs;
+  while (performance.now() < deadline) {
+    if (!alive(pid)) return true;
+    await delay(Math.min(200, Math.max(0, deadline - performance.now())));
+  }
+  return false;
 }
 
 function identityKey(value: string): string {

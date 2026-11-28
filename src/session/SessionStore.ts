@@ -11,6 +11,8 @@ export interface CursorAcpSessionRecord {
   lastAgentMessageCount: number;
   updatedAt: number;
   nativeHistoryFingerprint?: string;
+  nativeHistoryTurnCount?: number;
+  nativeHistoryLastTurnFingerprint?: string;
   workspaceIdentity?: string;
 }
 
@@ -73,6 +75,10 @@ export class SessionStore {
           updatedAt: Number(item.updatedAt) || 0,
           ...(typeof item.workspaceIdentity === "string" ? { workspaceIdentity: item.workspaceIdentity } : {}),
           ...(typeof item.nativeHistoryFingerprint === "string" && /^[a-f0-9]{64}$/.test(item.nativeHistoryFingerprint) ? { nativeHistoryFingerprint: item.nativeHistoryFingerprint } : {}),
+          ...(typeof item.nativeHistoryTurnCount === "number" && Number.isSafeInteger(item.nativeHistoryTurnCount) &&
+            item.nativeHistoryTurnCount >= 0 && typeof item.nativeHistoryLastTurnFingerprint === "string" &&
+            /^[a-f0-9]{64}$/.test(item.nativeHistoryLastTurnFingerprint)
+            ? { nativeHistoryTurnCount: item.nativeHistoryTurnCount, nativeHistoryLastTurnFingerprint: item.nativeHistoryLastTurnFingerprint } : {}),
         });
       }
     } catch (error) {

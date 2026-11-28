@@ -13,7 +13,7 @@ export const actions = {
   login: "antigravityCursor.signIn",
   restore: "antigravityCursor.restoreCursor",
   logs: "antigravityCursor.showStatus",
-  reload: "workbench.action.quit",
+  reload: "antigravityCursor.restartCursor",
 } as const;
 export type PanelAction = keyof typeof actions;
 export function allowedAction(action: unknown, state: PanelState): action is PanelAction {

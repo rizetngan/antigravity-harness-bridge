@@ -26,20 +26,21 @@ async function main() {
   const compatibility = new CursorCompatibility(appRoot, storagePath, rendererPath, {
     allowOriginalApp: true,
   });
+  const timings = {};
 
   if (action === "install") {
     const gateway = gatewayLocation(supportPath, appRoot);
     const token = (await fs.readFile(path.join(gateway.directory, "bridge-token"), "utf8")).trim();
     if (token.length < 40) throw new Error("The local bridge token is invalid.");
-    const anchors = await compatibility.anchors();
-    if (!anchors.length || anchors.some((item) => !item.ok || item.adapter)) {
-      throw new Error("Cursor Workbench anchors are missing, ambiguous, or already patched.");
-    }
+    const planStarted = performance.now();
     const plan = await compatibility.plan({
       url: "http://127.0.0.1:" + gateway.port,
       token,
     });
+    timings.planMs = Math.round(performance.now() - planStarted);
+    const installStarted = performance.now();
     await compatibility.install(plan);
+    timings.installMs = Math.round(performance.now() - installStarted);
   } else {
     await compatibility.restore();
   }
@@ -64,6 +65,7 @@ async function main() {
     result: action === "install" ? "Workbench integration installed" : "Cursor Workbench restored",
     backupDirectory: storagePath,
     ownerRestored: uid + ":" + gid,
+    timings,
   }, null, 2));
 }
 

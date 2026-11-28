@@ -4,6 +4,32 @@ Development branch: feat/host-native-bridge-v1.3.0, based on bdfc5ab.
 Single release target V1.3.0. No release or changes to the daily installation.
 Windows only. macOS is not accessed during this milestone.
 
+## Plan A candidate
+
+- Preserved the original 12 working-tree changes with a passing 97-test baseline.
+- The consolidated repository passes **92 automated tests**, `tsc --noEmit`, and `npm run build`. It covers dual-channel model routes, the Auto picker seam, bounded history sync, project isolation, path checks, passive `@anysphere/agent-host-exec` `AgentExecProvider` registration, millisecond `ShellArgs.timeout` normalization, and native tool denial or cancellation.
+- The live `agy 1.5.18` gateway probe (`scripts/probe-native-host-bridge-live.mjs`) passed with Gemini 4 Hydrogen (`LIVE_GATEWAY_HOST_BRIDGE_PASS`). It exercised the real restricted ACP Agent, bridge MCP, warmup handshake, and gateway, including concurrent Project A/B isolation and ACP session reuse after importing a simulated intervening Cursor turn.
+- Sections below retain the historical experiment evidence. The earlier read router, read capability, lifecycle prototype and their probes are available through Git history at `738e5ba`.
+
+### Windows Cursor 3.32.4 isolated copy (live GUI acceptance — 2026-11-28, Renderer v21)
+
+| Check | Result |
+| --- | --- |
+| Desktop, Glass & `cursor-agent-host` patch | Passed syntax, compatibility anchors (`desktop`, `glass`, `agent-host`), all 11 Proto bindings, passive `@anysphere/agent-host-exec` `AgentExecProvider` registration (`[antigravity] registered passive AgentExecProvider on @anysphere/agent-host-exec`), and installed SHA-256 checks |
+| Candidate VSIX install (`antigravity-cursor-1.3.0.vsix`) | Passed in the isolated profile (`E:\Cursor-Antigravity-Test\v124-acceptance`) |
+| Antigravity service after full restart | Management panel showed ACP connected with 11 model families and 27 variants; `runtimeRevisions` confirmed `desktop=21`, `glass=21`, `expected=21`, `outdated=false` |
+| Native conversation model picker (Desktop & Glass) | On the Cursor Free test account, enabling Cursor's official BYOK toggle (`Settings → Models → API Keys → OpenAI API Key`, `useOpenAIKey`) unlocked the native picker without bypassing any host lock; all Antigravity models appeared first alongside Cursor native models and `Auto` |
+| Native `read_file` & dirty unsaved editor buffer | Passed in IDE: read `sentinel.txt` including live unsaved line `UNSAVED_LIVE_CHECK` (tab marked dirty `●`, not saved to disk) |
+| Native `.cursorignore` enforcement | Passed in IDE: reading `ignored-secret.txt` was immediately denied by Cursor (`Read permission denied in Cursor.`) |
+| Native `edit_file` / `write_file` + Diff / Undo / Keep | Passed in IDE: appended `V130_OK` to `sentinel.txt` with Cursor's native inline diff (`sentinel.txt +1`) and bottom `> 1 File  Undo  Keep  Review` bar |
+| Native `run_terminal_command` approval (Allow & Skip) | Passed in IDE: triggered Cursor's real native `Pending approval` (`Skip` / `Run`, `Shell allowlist is empty`). Clicking `Run` on `echo CURSOR_NATIVE_SHELL` streamed `CURSOR_NATIVE_SHELL` in the native shell card with `Exit code: 0` (after fixing `ShellArgs.timeout` to milliseconds). Clicking `Skip` on `echo REJECT_TEST` rendered `Skipped echo` and aborted execution without bypass |
+| Native `list_directory` & `grep_search` | Passed in IDE: listed workspace respecting `.cursorignore` and matched `.\sentinel.txt:2: V130_OK` |
+| Standalone Agents (`--glass --new-window`) window | Passed: read `sentinel.txt` and executed `echo GLASS_OK` through native approval (`Exit code: 0`, output `GLASS_OK`) |
+| Cursor-native model execution | Excluded from live acceptance for the current Free test account at the user's request; unit tests verify native pass-through |
+| `Restore Cursor` reversible recovery | Passed: `restore()` restored Desktop (`7790e8debe902d9e...`), Glass (`1d8dfc175b04bad8...`), `cursor-agent-host/dist/main.js` (`e8d9f72ea25cac6a...`), and `product.json` (`7f5f5fa6d202be19...`) to exact original SHA-256 hashes with zero bridge markers (`hasMarkers: false`) |
+
+Windows Cursor `3.32.4` live acceptance (IDE + Agents Glass) is complete. macOS regression remains pending before a cross-platform release.
+
 ## Confirmed runtime boundary
 
 Antigravity CLI 1.5.18 negotiates ACP protocol 1. The existing bridge routes
@@ -288,9 +314,4 @@ Agent conversation. This does not establish absence of all internal
 interfaces. The earlier live test patch was blocked by the execution
 environment and has not been retried or circumvented.
 
-Release gate remains closed: the restricted provider/host router
-experiment is not production integration; real Cursor native execution,
-approval, edit, terminal, Diff/undo, and full IDE/Agents concurrent
-acceptance are outstanding. Retain the development branch and existing
-stable release. Do not represent the synthetic fixture as released
-native functionality. No daily Cursor, user project, or Mac changes.
+(Historical note for the earlier pre-Plan-A experiment above: that probe alone did not close the release gate. Subsequent Plan A implementation, passive `@anysphere/agent-host-exec` `AgentExecProvider` registration, and the 2026-11-28 Windows Cursor `3.32.4` IDE + Agents/Glass live acceptance recorded at the top of this document completed Windows acceptance. macOS regression remains pending.)

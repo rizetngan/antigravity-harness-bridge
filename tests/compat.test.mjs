@@ -1,10 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, promises as fs, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { createRequire } from "node:module";
 import { anchorCounts, patchSource, CursorCompatibility, START, END, EXTENSION_ID, nativeCompatibility, patchExecutionLocality, rendererRevision } from "../src/cursor/compat.ts";
+import { HOST_EXEC_MARK, locateHostExecBridge } from "../src/cursor/agentHostExec.ts";
 
 const source = `
 function makeClient(service,transport){return createClient(service,transport)}
@@ -43,6 +45,15 @@ test("patches the model picker, client factory, native types, and Glass allowlis
   assert.ok(!patched.includes("ANTIGRAVITY_AGENT_HOST_OFF"));
   assert.ok(patched.includes("ANTIGRAVITY_MODEL_GETTER"));
   assert.equal(anchorCounts(patched).ok, true);
+});
+
+test("injects picker visibility IDs while preserving Cursor's Auto toggle", () => {
+  const original = "({models:m(),initialSelections:s(),initialMultiModelMode:t(),defaultVisibleModelIds:v(),other:d(),hideAutoToggle:h()||a()})";
+  const patched = patchSource(source + original, renderer, {url:"http://127.0.0.1:28743",token:"test-token"});
+  assert.match(patched, /defaultVisibleModelIds:\/\* ANTIGRAVITY_PROVIDER_PROPS \*\/.*preferredVisibleIds/);
+  assert.ok(patched.includes(",other:d(),hideAutoToggle:h()||a()})"));
+  assert.equal(anchorCounts(patched).anchors.find(a=>a.id==="provider_props").patched,1);
+  assert.equal(nativeCompatibility(patched).anchors.find(a=>a.id==="provider_props").patched,1);
 });
 
 
@@ -136,7 +147,7 @@ test("updates every declared Workbench checksum without touching source files", 
 });
 
 
-test("installs and restores the Workbench patch from a hash-verified backup", async () => {
+test("reuses the enabling snapshot and installs and restores from a hash-verified backup", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "antigravity-compat-restore-"));
   try {
     const appBundle = join(directory, "Cursor-Antigravity-Test");
@@ -164,12 +175,22 @@ test("installs and restores the Workbench patch from a hash-verified backup", as
     writeFileSync(signaturePath, "signature-before");
 
     const compatibility = new CursorCompatibility(appRoot, storagePath, rendererPath, { syntheticFixture: true });
+    const read = t.mock.method(fs, "readFile");
+    assert.equal(await compatibility.hasWorkbenchRuntime(), false);
+    assert.equal(read.mock.callCount(), 0);
+    const inspected = await compatibility.inspectTargets();
     const plan = await compatibility.plan({
       url: "http://127.0.0.1:28743",
       token: "test-token",
-    });
+    }, inspected);
+    assert.equal(read.mock.calls.filter(call => call.arguments[0] === desktopPath).length, 1);
+    assert.equal(read.mock.calls.filter(call => call.arguments[0] === glassPath).length, 1);
 
+    writeFileSync(desktopPath, source + "changed after preflight");
+    await assert.rejects(compatibility.install(plan), /changed after the compatibility check/);
+    writeFileSync(desktopPath, source);
     await compatibility.install(plan);
+    assert.equal(await compatibility.hasWorkbenchRuntime(), true);
     assert.equal(anchorCounts(readFileSync(desktopPath, "utf8")).adapter, true);
     assert.equal(anchorCounts(readFileSync(glassPath, "utf8")).adapter, true);
     assert.equal(readFileSync(signaturePath, "utf8"), "signature-before");
@@ -220,9 +241,206 @@ async function recoveryFixture(run) {
     const compat = new CursorCompatibility(appRoot,storage,rendererPath,{syntheticFixture:true});
     const plan = await compat.plan({url:"http://127.0.0.1:28743",token:"test-token"});
     await compat.install(plan);
-    await run({compat,plan,desktop,glass,product,storage,originalProduct});
+    await run({compat,plan,desktop,glass,product,storage,originalProduct,rendererPath});
   } finally {rmSync(root,{recursive:true,force:true});}
 }
+
+const hostExecModules = `const modules={
+81(t,e,load){"use strict";load.d(e,{manager:()=>Dispatcher});var wire=load(92);const label="SimpleControlledExecManager";class Dispatcher{static fromResources(a,b){const m=new Dispatcher(b);return m}}},
+92(t,e,load){"use strict";load.d(e,{decode:()=>Server,data:()=>Client,control:()=>Control});class Server extends Base{static $(){return["ExecServerMessage|..."]}}class Client extends Base{static $(){return["ExecClientMessage|..."]}}class Control extends Base{static $(){return["ExecClientControlMessage|..."]}}},
+55(t,e,load){"use strict";const marker={symbol:Symbol.for("cursor.agentStreamMetadata"),defaultValue:void 0};load.d(e,["stream",0,marker])}
+};`.replace(/\r?\n/g,"");
+const hostExecActivation = `async function activate(extension){
+const settings=makeSettings(),command=registerSettings(settings);extension.subscriptions.push(vsc.commands.registerCommand(command,settings));const overlays=new Map;
+wrap({parentCtx:context(),sessionOverlayDisposables:overlays});
+factory=makeFactory({configureSession:req=>{notify(req.askHostQuestion);setup(overlays,req.sessionId)}});
+log.agentHostLog.info(\`using @anysphere/agent-host-exec for session resources (move_exec \${move?"ON":"OFF"}, local_loop \${local?"ON":"OFF"}; no cursor-agent-exec runtime)\`),finish();
+const{createLiveExecRuntime:old}=await Promise.resolve().then(load.bind(load,63));
+const options={activateExec:o=>runtime.activate(extension,{registerAgentExecProvider:false,runtimeExtensionPath:runtime.extensionPath,ownRequestContext:own,...o})};
+const resources={createSessionResources:opts=>(sessions.set(opts.sessionId,opts),void 0!==factory?nativeResources({sessionId:opts.sessionId,rootSessionId:opts.sessionId,backgroundWorkRegistry:background,gitExecutor:git,mcpLease:mcp,askHostQuestion:ask(opts)},opts):legacy())};
+}`;
+const agentHostSource = hostExecModules + hostExecActivation;
+const agentExecMarker = "/* ANTIGRAVITY_AGENT_EXEC_PROVIDER */registerAgentExecProvider:!0";
+const agentHostConfig = {url:"http://127.0.0.1:28743",token:"test-token"};
+
+test("installs and restores a unique Agent Exec provider registration alongside Workbench", async () => {
+  await recoveryFixture(async ({plan,desktop,glass,product,storage,rendererPath}) => {
+    assert.equal(plan.targets.length,2);
+    const agent = join(plan.appRoot,"extensions","cursor-agent-host","dist","main.js");
+    mkdirSync(dirname(agent),{recursive:true});
+    writeFileSync(agent,agentHostSource.replace("registerAgentExecProvider:false",agentExecMarker));
+    const compat = new CursorCompatibility(plan.appRoot,storage,rendererPath,{syntheticFixture:true});
+    assert.equal((await compat.runtimeRevisions()).agentExecUpgradeNeeded,true);
+    writeFileSync(agent,agentHostSource);
+    await compat.restore(); // The installed journal predates the Agent Host target.
+    assert.equal(readFileSync(agent,"utf8"),agentHostSource);
+    assert.equal(await compat.hasInstalledMarkers(),false);
+    writeFileSync(rendererPath,renderer.replace("{config,","{ version: 20, config,"));
+    const files = [desktop,glass,agent,product];
+    const hash = file => createHash("sha256").update(readFileSync(file)).digest("hex");
+    const originalHashes = files.map(hash);
+    const next = await compat.plan(agentHostConfig);
+    const native = next.targets.find(target=>target.kind==="agent-host");
+    const bridge = locateHostExecBridge(native.patched);
+    assert.ok(native.patched.includes(HOST_EXEC_MARK));
+    assert.equal(native.patched.replace(bridge.code,""),agentHostSource.replace("registerAgentExecProvider:false",agentExecMarker));
+    assert.equal(native.originalHash,originalHashes[2]);
+    assert.ok(!Object.hasOwn(JSON.parse(next.patchedProduct).checksums,native.key));
+    await compat.install(next);
+    assert.equal(await compat.hasInstalledMarkers(),true);
+    assert.equal(hash(agent),native.patchedHash);
+    const agentAnchor = (await compat.anchors()).find(target=>target.kind==="agent-host");
+    assert.equal(agentAnchor.ok,true);
+    assert.equal(agentAnchor.adapter,true);
+    assert.equal(agentAnchor.anchors[0].patched,1);
+    assert.equal(agentAnchor.anchors[1].patched,1);
+    await assert.rejects(compat.plan(agentHostConfig),/incompatible native seams/);
+    assert.deepEqual(await compat.runtimeRevisions(),{
+      expected:20,installed:[{kind:"desktop",revision:20},{kind:"glass",revision:20}],
+      outdated:false,agentExecUpgradeNeeded:false,
+    });
+    await compat.restore();
+    assert.deepEqual(files.map(hash),originalHashes);
+    assert.equal(await compat.hasInstalledMarkers(),false);
+    writeFileSync(agent,native.patched);
+    assert.equal(await compat.hasInstalledMarkers(),true);
+    await compat.restore();
+    assert.equal(hash(agent),originalHashes[2]);
+  });
+});
+
+test("rejects missing or duplicate Agent Exec anchors and an already patched target", async () => {
+  await recoveryFixture(async ({compat,plan,storage,rendererPath}) => {
+    await compat.restore();
+    const agent = join(plan.appRoot,"extensions","cursor-agent-host","dist","main.js");
+    mkdirSync(dirname(agent),{recursive:true});
+    writeFileSync(agent,agentHostSource);
+    const current = new CursorCompatibility(plan.appRoot,storage,rendererPath,{syntheticFixture:true});
+    const original = agentHostSource.replace("registerAgentExecProvider:false","registerAgentExecProvider:!1");
+    for (const [fixture,count,patched] of [
+      ["const unrelated = 1;",0,0],
+      [original + original,2,0],
+      [original.replace("registerAgentExecProvider:!1",agentExecMarker),0,1],
+      [original + original.replace("registerAgentExecProvider:!1",agentExecMarker),1,1],
+    ]) {
+      writeFileSync(agent,fixture);
+      const target = (await current.anchors()).find(item=>item.kind==="agent-host");
+      assert.equal(target.anchors[0].count,count);
+      assert.equal(target.anchors[0].patched,patched);
+      assert.equal(target.ok,count+patched===1);
+      await assert.rejects(current.plan(agentHostConfig),/cursor-agent-host.*incompatible native seams/);
+    }
+    writeFileSync(agent,original);
+    const supported = await current.plan(agentHostConfig);
+    const patchedFile = supported.targets.find(item=>item.kind==="agent-host").patched;
+    assert.equal(patchedFile.replace(locateHostExecBridge(patchedFile).code,""),original.replace("registerAgentExecProvider:!1",agentExecMarker));
+    const minifiedLoggerBridge = locateHostExecBridge(original.replace("log.agentHostLog.info(", "Je.gW.info("));
+    assert.ok(minifiedLoggerBridge?.code.includes("log:Je.gW"), "Should match minified logger property name (e.g. Cursor 3.28.7)");
+    for (const badBridge of [
+      original.replace("ExecClientControlMessage","MissingProto"),
+      original.replace("backgroundWorkRegistry:background,",""),
+      original + hostExecModules,
+      original + hostExecActivation.replace("registerAgentExecProvider:false","disabled:false"),
+    ]) {
+      writeFileSync(agent,badBridge);
+      await assert.rejects(current.plan(agentHostConfig),/agent_host_exec_bridge=0/);
+    }
+  });
+});
+
+test("passive Agent Exec sessions keep native callbacks, frame results, propagate abort and dispose resources", async () => {
+  const require = createRequire(import.meta.url);
+  const bridge = locateHostExecBridge(agentHostSource);
+  assert.ok(bridge);
+  let provider, lastCreated, lastBinding, contextMetadata, failCreation = false;
+  let resourcesDisposed = 0, overlaysDisposed = 0, cacheInvalidations = 0;
+  const sessions = new Map(), overlays = new Map(), subscriptions = [], messages = [];
+  const disposables = {dispose(){}};
+  const vsc = {cursor:{registerAgentExecProvider(p){provider=p;return disposables;}}};
+  const extension = {subscriptions};
+  const log = {agentHostLog:{info:message=>messages.push(message),warn:message=>assert.fail(message)}};
+  const settings = {invalidateCache(){cacheInvalidations++;}};
+  const background = {}, git = {}, mcp = {}, metadata = Symbol();
+  const contexts = [];
+  function context(){
+    return {with(key,meta){assert.equal(key,metadata);contextMetadata=meta;return this;},
+      withCancel(){const abort=new AbortController();contexts.push(abort.signal);return [{signal:abort.signal},()=>abort.abort()];}};
+  }
+  const ask = binding => (lastBinding=binding, binding.approvalHandler);
+  const factory={createResources(args){
+    lastCreated=args;
+    assert.equal(sessions.get(args.sessionId),lastBinding);
+    overlays.set(args.sessionId,()=>{overlaysDisposed++;});
+    if (failCreation) throw new Error("Failed to construct");
+    return {dispose(){resourcesDisposed++;}};
+  }};
+  class Client {toBinary(){return new Uint8Array([1,2]);}}
+  class Control {toBinary(){return new Uint8Array([3]);}}
+  const modules = new Map([
+    [81,{manager:{fromResources:resources=>({
+      async *handle(ctx,req){
+        assert.equal(req,99);
+        assert.equal(typeof resources.dispose,"function");
+        yield new Client();
+        if (contextMetadata.waitForAbort && !ctx.signal.aborted) {
+          await new Promise(resolve=>ctx.signal.addEventListener("abort",resolve,{once:true}));
+        }
+        yield new Control();
+      },
+    })}}],
+    [92,{decode:{fromBinary:bytes=>bytes[0]},data:Client,control:Control}],
+    [55,{stream:metadata}],
+  ]);
+  const load = id => modules.get(id);
+  new Function("require","vsc","extension","factory","sessions","overlays","context","settings","background","git","mcp","ask","load","log",
+    bridge.code.slice(1))(require,vsc,extension,factory,sessions,overlays,context,settings,background,git,mcp,ask,load,log);
+  assert.deepEqual(subscriptions,[disposables]);
+  assert.match(messages[0],/registered passive AgentExecProvider/);
+  provider.invalidateTeamSettingsCache();
+  assert.equal(cacheInvalidations,1);
+  await assert.rejects(provider.spawn("some command"),/requires a Cursor session/);
+  const approval = async () => ({approved:false});
+  const elicitation = async () => ({action:"cancel"}), fileChange = async () => {};
+  const permissions = async () => ({approvalMode:"ask-every-time"}), permissionChanges = () => ({dispose(){}});
+  const options = {workspacePaths:[tmpdir()],isGlassRoot:true,composerId:"synthetic-composer"};
+  const create=()=>provider.createSession(approval,elicitation,fileChange,options,permissions,permissionChanges);
+  const session=create();
+  assert.equal(lastCreated.askHostQuestion,approval);
+  assert.equal(lastCreated.backgroundWorkRegistry,background);
+  assert.equal(lastCreated.gitExecutor,git);
+  assert.equal(lastCreated.mcpLease,mcp);
+  assert.equal(lastCreated.sessionId,lastCreated.rootSessionId);
+  assert.equal(lastBinding.mcpElicitationHandler,elicitation);
+  assert.equal(lastBinding.fileChangeHandler,fileChange);
+  assert.equal(lastBinding.getPermissions,permissions);
+  assert.equal(lastBinding.onDidChangePermissions,permissionChanges);
+  assert.deepEqual(lastBinding.workspacePaths,options.workspacePaths);
+
+  const frames = [];
+  for await (const frame of session.createStream({requestId:"test"},new Uint8Array([99]),new AbortController().signal)) frames.push([...frame]);
+  assert.deepEqual(frames,[[77,1,2],[67,3]]);
+  assert.equal(contexts[0].aborted,true);
+  const abort = new AbortController();
+  const streamed = session.createStream({waitForAbort:true},new Uint8Array([99]),abort.signal);
+  assert.deepEqual([...(await streamed.next()).value],[77,1,2]);
+  const next = streamed.next();
+  abort.abort();
+  assert.equal((await next).done,true);
+  assert.equal(contexts[1].aborted,true);
+  await provider.dispose();
+  await session.dispose();
+  assert.equal(sessions.size,0);
+  assert.equal(overlays.size,0);
+  assert.equal(resourcesDisposed,1);
+  assert.equal(overlaysDisposed,1);
+  assert.throws(()=>provider.createSession(approval,elicitation,fileChange,{workspacePaths:[]},permissions,permissionChanges),/originating Cursor workspace/);
+  failCreation=true;
+  assert.throws(create,/Failed to construct/);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(sessions.size,0);
+  assert.equal(overlays.size,0);
+  assert.equal(overlaysDisposed,2);
+});
 
 test("restore preserves unrelated product.json changes and only reverts bridge checksums",async()=>{
  await recoveryFixture(async({compat,desktop,glass,product,originalProduct})=>{

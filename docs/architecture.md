@@ -10,7 +10,7 @@
 2. 对非 ACP 客户端或需要原生模型选择器、对话接管、上下文映射的客户端：通过统一核心加宿主适配器接入。
 3. 把 Cursor 当前实现中的通用能力抽离，避免未来每增加一个客户端就复制一套 ACP 进程、模型目录和会话逻辑。
 
-## 2. 当前 V1.2.0 实际架构
+## 2. Cursor 适配器与 V1.3.0 候选版
 
 ![当前 Cursor 适配器架构](images/current-cursor-flow.jpg)
 
@@ -22,14 +22,16 @@
 | src/acp/AcpClientHandlers.ts、handlers/ | 文件、终端、权限等 ACP 处理器 | core + upstream |
 | src/gateway/AntigravityGateway.ts | 服务生命周期、模型目录、共享 Gateway、会话协调 | 拆分为 core/runtime 与 platform/gateway |
 | src/gateway/runAdapter.ts | 把 Cursor 单次 Agent 执行交给 ACP | adapters/cursor |
+| src/acp/HostAgentPool.ts、hostToolMcpServer.mjs | 为提供宿主工具的对话启动受限 ACP Agent，以 MCP 转发宿主调用 | upstream/antigravity-acp |
+| src/core/HostToolDispatcher.ts | 绑定当次 Cursor 对话、ACP 会话与项目路径，拒绝失效或重复调用 | core |
 | src/catalog/modelCatalog.ts | 将 ACP 模型与参数整理成可供宿主使用的目录 | core/catalog |
 | src/session/SessionStore.ts | Cursor 对话 ID 与 ACP Session ID 的映射 | core/session |
 | src/context/CursorConversationReader.ts | 读取 Cursor 原生历史与 Agent 执行记录 | adapters/cursor/context |
 | src/context/ContextSnapshot.ts、NativeHistory.ts | 上下文裁剪、排序和校验 | core/context |
-| src/cursor/compat.ts | Cursor Workbench 模型注入、执行拦截、恢复 | adapters/cursor/workbench |
+| src/cursor/compat.ts、agentHostExec.ts | Cursor Workbench 模型注入、执行拦截、被动 `@anysphere/agent-host-exec` 注册与 SHA-256 恢复 | adapters/cursor/workbench |
 | src/ui/、src/renderer/ | Cursor 原生管理面板与界面事件 | adapters/cursor/ui |
 
-当前已经实现的是 Cursor 专用的端到端链路，不是已经完成的通用 Harness SDK。抽象核心是下一阶段的工作，不能把目标架构写成现有能力。
+目前的生产实现服务于 Cursor。通用 Harness SDK 仍在后续规划中。
 
 ## 3. 目标多客户端架构
 
@@ -117,15 +119,15 @@ Bridge Core 应统一以下事件：
 
 Antigravity 是上游 Agent 时，工具执行与权限流程优先由 Antigravity ACP 负责。宿主如果要向 Agent 提供 IDE 工具，可以在 ACP 支持范围内通过客户端 MCP 能力传入。
 
-适配器不得擅自把宿主的工具调用转换成自动授权。若宿主无法表达某类权限请求，默认拒绝或中止该能力，而不是静默放行。
+V1.3.0 候选版对可委托的本地工具使用受限 ACP Agent（`--agent cursor-host-bridge` + 仅转发协议的 eager MCP）。MCP 调用绑定当次对话与已验证的工作区，在 Cursor `3.32.4`（`local_loop ON`）下通过可逆注册于 `@anysphere/agent-host-exec` 的被动 `AgentExecProvider` 向原生 `resourceAccessor` 提供真实执行器，由 Cursor 保留 `.cursorignore`、未保存缓冲区读取、原生终端审批（`Run / Skip`）和行内 Diff / `Undo / Keep`。宿主拒绝或取消后，本次调用立即结束且不绕过。Windows Cursor `3.32.4` IDE 与 Agents（Glass）窗口均已完成实机验收，详见[验收记录](validation/host-native-bridge-v1.3.0.md)。
 
 ## 7. Cursor 当前接入方式
 
 Cursor 的公共扩展 API 目前没有提供通用的原生第三方模型供应商注册入口。当前实现因此使用版本限定的 Workbench 兼容适配器：
 
-- 注入动态模型目录；
-- 只拦截被明确选中的 Antigravity 模型请求；
-- 读取 Cursor 可见历史并映射到 ACP Session；
+- 注入动态模型目录，在选择器展示层将 Antigravity 前置，并保留 Cursor 默认顺序、原生模型和 Auto
+- 按模型 ID 分流，Antigravity 请求使用 ACP，Cursor 模型和 Auto 使用宿主执行链
+- 用可见历史摘要校验已同步的 Cursor 轮次，继续 ACP 会话时只导入新增轮次
 - 把 ACP 结果写回 Cursor 原生对话结构；
 - 备份、哈希校验和恢复原始 Workbench 文件。
 

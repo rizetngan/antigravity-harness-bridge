@@ -48,22 +48,16 @@ SHA-256：如需校验，请参考正式发布页的安装包摘要。
 
 模型目录由官方 ACP 实时发现，不写死模型清单。V1.2.0 验收账号返回 11 个模型系列、27 种模型与思考深度组合；实际可用模型与额度以账号和服务为准。
 
-### 2. 一键切换两套模型来源
-
-<p align="center">
-<img src="docs/images/macos-native-picker.png" width="48%" alt="启动后仅显示 Antigravity 模型">
-<img src="docs/images/macos-cursor-picker.png" width="48%" alt="停止后恢复 Cursor 原生模型">
-<br><sub>左：启动 Antigravity 服务 · 右：停止服务后恢复 Cursor 原生目录（真实菜单局部截图）</sub>
-</p>
+### 2. V1.3.0 候选版的模型选择
 
 | 操作 | 实际效果 |
 | --- | --- |
-| 启动服务（Start Service） | 仅显示 Antigravity 模型 |
-| 停止服务（Stop Service） | 停止 ACP，移除插件模型，恢复原生目录 |
-| 临时掉线 | 保留 Antigravity 模式，不自动调用 Cursor 模型 |
+| 启动服务（Start Service） | Antigravity 模型排在前面，同时保留 Cursor 模型和 Auto |
+| 停止服务（Stop Service） | 停止 ACP 并隐藏 Antigravity 模型，Cursor 模型和 Auto 仍可使用 |
+| 连接不可用 | 已选 Antigravity 的请求显示错误，Cursor 原生请求照常执行 |
 | 恢复 Cursor（Restore Cursor） | 恢复原始 Workbench 文件，彻底退出原生接入 |
 
-两种来源不混在一起；启停即时生效，历史对话不删除。当前对话若仍选择已停用的模型，应显式选择可用模型后再继续，避免误用其他来源。
+在对话的模型选择器中切换来源，启停服务会保留已选模型。V1.3.0 候选版已在 Windows Cursor `3.32.4` 隔离版（IDE 与独立 Agents/Glass 窗口）通过**基于官方 `agy acp` 的 Cursor 真原生工具执行与审批**实机验收（未保存编辑器缓冲区读取、`.cursorignore` 拦截、原生行内 Diff + `Undo / Keep / Review`、原生终端审批弹窗放行与 `Skip` 拒绝、`ls`、`grep` 及原版 SHA-256 精确恢复），macOS 待回归。当前稳定版 V1.2.3 仍通过启停服务切换模型列表。[V1.3.0 验收记录](docs/validation/host-native-bridge-v1.3.0.md)
 
 ### 3. 真实 Agent 对话，而非独立聊天框
 
@@ -163,8 +157,8 @@ if ($LASTEXITCODE -ne 0) { throw 'ACP unavailable' }
 1. 下载 VSIX，在 Cursor 扩展页安装；若已有旧版接入，先按下方升级说明恢复旧版。
 2. 打开 Antigravity 面板；缺少 CLI 时点击「安装并连接」，已有 CLI 直接复用。按需完成官方 Antigravity 登录。
 3. 点击状态栏 **Antigravity**，在管理面板选择 **Enable Native Models**（启用原生模型）。
-4. 确认系统授权；完全退出并重新打开 Cursor，使新版 Workbench 接入生效。
-5. 启动服务，在 Cursor 原生模型选择器选择模型及思考深度；停止服务即可恢复原生模型。
+4. 确认系统授权后，在 V1.3.0 中点击「重启 Cursor」。更早版本请退出并重新打开 Cursor。
+5. 启动服务，在 Cursor 原生模型选择器选择 Antigravity 模型及思考深度。V1.3.0 候选版可在同一选择器直接选 Cursor 模型或 Auto，稳定版 V1.2.3 需先停止服务。
 
 从旧版本升级时：**先恢复旧版 Workbench，再安装新 VSIX，重新启用并完整重启 Cursor**。已存在的聊天记录和用户设置无需删除。
 
@@ -214,7 +208,7 @@ https://github.com/rizetngan/antigravity-harness-bridge
 3. 检查是否存在旧版 Workbench 接入。如需升级，先通过旧版 Restore Cursor 恢复；保留聊天记录和已有设置，不强制终止正在执行的任务。
 4. 通过 Cursor 安装 VSIX，打开 Antigravity 管理面板。启用原生模型前说明需要修改并备份 Workbench 资源，由我确认必要的系统授权。不要绕过安全校验。
 5. 完全退出并重新打开 Cursor；若需登录 Antigravity，由我使用官方登录流程完成。
-6. 验证启动后只出现 Antigravity 模型、停止后恢复原生模型。选择账号实际可用的模型及思考深度，发送一条无工具的测试消息，确认请求进入 ACP 后端。
+6. 按已安装版本核对模型列表。选择账号实际可用的 Antigravity 模型及思考深度，发送一条无工具的测试消息，确认请求进入 ACP 后端。
 7. 告诉我安装版本、校验结果、实际模型调用结果和需要我手动完成的授权步骤。
 ```
 
@@ -224,7 +218,8 @@ https://github.com/rizetngan/antigravity-harness-bridge
 | --- | --- |
 | 已安装 Antigravity 桌面端，但提示缺少 agy | 按第一步检测官方默认目录；如缺少 CLI，执行官方安装器并验证 `agy acp --help` |
 | 模型没有出现 | 检查账号连接和管理面板状态，刷新模型；首次接入后完整退出再打开 Cursor |
-| 仅希望暂时使用 Cursor 原生模型 | 点击停止服务，无需卸载 |
+| Cursor Free 提示「Upgrade to unlock more models」 | 插件不绕过 Cursor 宿主权限检查；按 Cursor 官方 BYOK 机制，在 `Settings → Models → API Keys` 开启 **OpenAI API Key** 开关后即可在原生下拉框选择 Antigravity 模型 |
+| 使用 Cursor 原生模型 | V1.3.0 直接选择，V1.2.3 需先停止服务 |
 | 模型已出现但无法调用 | 在面板重连账号，检查该模型是否仍由 ACP 提供 |
 | Cursor 更新或准备卸载插件 | 先执行 Restore Cursor，恢复完成后完整退出再打开 |
 | 无法启动 Cursor | 完全退出后运行独立恢复工具；Node.js 22+ 需在 PATH 中 |

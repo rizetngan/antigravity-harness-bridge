@@ -83,3 +83,11 @@ test("does not invent a Thinking selector for Claude", () => {
 test("reads Cursor's native reasoning parameter name", () => {
   assert.equal(thinkingEffortFromCursorParameters([{ id: "reasoning_effort", value: "xhigh" }]), "xhigh");
 });
+
+test("sorts only returned Gemini 4 families ahead of the remaining catalogue", () => {
+  const [hydrogen, flash, sonnet] = catalogue.modelFamilies;
+  const carbon = { ...hydrogen, id: "GEMINI-4-CARBON", name: "Carbon" };
+  const neon = { ...hydrogen, id: "neon-alias", name: "Gemini 4 Neon" };
+  const models = buildCursorModelDefinitions({ ...catalogue, modelFamilies: [sonnet, hydrogen, flash, carbon, neon] });
+  assert.deepEqual(models.map(model => model.id), [neon.id, carbon.id, hydrogen.id, sonnet.id, flash.id]);
+});

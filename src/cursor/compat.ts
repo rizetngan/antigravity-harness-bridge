@@ -1,13 +1,16 @@
 import { createHash, randomBytes } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { preferredModelKeys } from "../catalog/modelCatalog.ts";
 import { samePath } from "../platform.ts";
+import { HOST_EXEC_MARK, locateHostExecBridge } from "./agentHostExec.ts";
 
 export const START = "/* ANTIGRAVITY_BRIDGE_RUNTIME_START v1 */";
 export const END = "/* ANTIGRAVITY_BRIDGE_RUNTIME_END v1 */";
 export const EXTENSION_ID = "rizetngan.antigravity-cursor";
 
 const MODEL_GETTER = "getAvailableDefaultModels(){return[...this._availableDefaultModels()]}";
+const PROMISE_CLIENT = '"promise-client.js"';
 const BRIDGE_GETTER = "getAvailableDefaultModels(){/* ANTIGRAVITY_MODEL_GETTER */return globalThis.__antigravityBridge?globalThis.__antigravityBridge.mergeModels(this,[...this._availableDefaultModels()]):[...this._availableDefaultModels()]}";
 const AGENT_HOST_ASSIGN = /this\._agentHostEnabled=[^,;]{1,200},/;
 // Locate the native fixUnavailable branch by its structural relations and stable
@@ -34,7 +37,7 @@ function availabilityMatches(source: string) {
   }
   return result;
 }
-const GLASS_BASE_LIST = /([\w$]+)=\["anysphere\.cursor-resolver","anysphere\.cursor-always-local",/g;
+const GLASS_LIST_START = '=["anysphere.cursor-resolver","anysphere.cursor-always-local",';
 const GLASS_SEAM_MARK = "/* ANTIGRAVITY_GLASS_EXTENSION */";
 const GLASS_SEAM_TEXT = GLASS_SEAM_MARK + JSON.stringify(EXTENSION_ID) + ",";
 
@@ -67,15 +70,32 @@ const WRAPPED_FACTORY = /function ([\w$]+)\(([\w$]+),([\w$]+)\)\{const __agClien
 const PICKER_LIST = /(let ([\w$]+)=[\w$]+\([\w$]+,[\w$]+,[\w$]+,[\w$]+\(\)\);)(return [\w$]+==="background-composer"&&\(\2=[\w$]+\(\2\)\),[\w$]+\(\2,[\w$]+\)\?[\w$]+:\([\w$]+=\2,\2\))/g;
 const LEGACY_PICKER = /(getAvailableModelsReactiveWithStatus\([\w$]+\)\{let ([\w$]+);[\s\S]{1,5000}?)(return \2)(\}_setUseOpenAIKey\()/g;
 const SETTINGS_PICKER = /return (this\.modelConfigService\.getAvailableDefaultModels\(\)\.filter\(([\w$]+)=>!\2\.isLongContextOnly&&!this\.getHardcodedLongContextOnlyModelNames\(\)\.includes\(\2\.name\)\)\.map\(\2=>[\w$]+\(\2\)\))(?=\},this\.isModelDisabled=)/g;
-const PICKER_PROPS = /(models:([\w$]+)\(\),initialSelections:[\w$]+\(\),initialMultiModelMode:[\s\S]{1,2500}?defaultVisibleModelIds:)([\w$]+\(\))([\s\S]{1,2000}?hideAutoToggle:)([\w$]+\(\)\|\|[\w$]+\(\))/g;
+const PICKER_PROPS = /(models:([\w$]+)\(\),initialSelections:[\w$]+\(\),initialMultiModelMode:[\s\S]{1,2500}?defaultVisibleModelIds:)([\w$]+\(\))(?=[\s\S]{1,2000}?hideAutoToggle:[\w$]+\(\)\|\|[\w$]+\(\))/g;
 const PICKER_LIST_MARK = "/* ANTIGRAVITY_PROVIDER_PICKER */";
 const LEGACY_PICKER_MARK = "/* ANTIGRAVITY_PROVIDER_LEGACY */";
 const SETTINGS_PICKER_MARK = "/* ANTIGRAVITY_PROVIDER_SETTINGS */";
 const PICKER_PROPS_MARK = "/* ANTIGRAVITY_PROVIDER_PROPS */";
-const TARGET_SPECS = [
-  { key: "vs/workbench/workbench.desktop.main.js", file: "workbench.desktop.main.js", kind: "desktop", backup: "workbench.original.js" },
-  { key: "vs/workbench/workbench.glass.main.js", file: "workbench.glass.main.js", kind: "glass", backup: "glass.original.js" },
+const PICKER_GROUPS = /(\{id:"pinned-others",items:[^{}]{1,160}\}[\s\S]{0,1400}?=)([\w$]+\.filter\([\w$]+\))(?=,[\w$]+\[\d+\]=)/g;
+const PICKER_BADGE_STYLE = /("data-testid":"model-picker-badge",rootStyle:\[[^\]]+\],tone:[\w$]+,)(children:([\w$]+)\.label)/g;
+const PICKER_WIDTH = /(\{children:[\w$]+,placement:[\w$]+,offset:[\w$]+,menuWidth:)((?!__agMenuWidth,)[\w$]+)(,menuMaxHeight:[\w$]+,models:([\w$]+),initialSelections:[^{}]{1,2200}?,menuPresentation:[\w$]+\}=[\w$]+,)/g;
+const PICKER_GROUPS_MARK = "/* ANTIGRAVITY_PICKER_GROUPS */";
+const PICKER_BADGE_MARK = "/* ANTIGRAVITY_PICKER_BADGE */";
+const PICKER_WIDTH_MARK = "/* ANTIGRAVITY_PICKER_WIDTH */";
+const PICKER_UI_SEAMS = [
+  { id: "picker_auto_groups", pattern: PICKER_GROUPS, mark: PICKER_GROUPS_MARK, expected: 2 },
+  { id: "picker_badge_style", pattern: PICKER_BADGE_STYLE, mark: PICKER_BADGE_MARK, expected: 1 },
+  { id: "picker_menu_width", pattern: PICKER_WIDTH, mark: PICKER_WIDTH_MARK, expected: 1 },
 ];
+const AGENT_EXEC_FLAG = /(?<head>activateExec:[\w$]+=>[\w$]+\.activate\([\w$]+,\{)(?<flag>registerAgentExecProvider:(?:!1|false)|\/\* ANTIGRAVITY_AGENT_EXEC_PROVIDER \*\/registerAgentExecProvider:!0)(?=,runtimeExtensionPath:[\w$]+\.extensionPath)/g;
+const AGENT_EXEC_PATCH = "/* ANTIGRAVITY_AGENT_EXEC_PROVIDER */registerAgentExecProvider:!0";
+const TARGET_SPECS = [
+  { key: "vs/workbench/workbench.desktop.main.js", relativePath: "out/vs/workbench/workbench.desktop.main.js", file: "workbench.desktop.main.js", kind: "desktop", backup: "workbench.original.js" },
+  { key: "vs/workbench/workbench.glass.main.js", relativePath: "out/vs/workbench/workbench.glass.main.js", file: "workbench.glass.main.js", kind: "glass", backup: "glass.original.js" },
+  { key: "extensions/cursor-agent-host/dist/main.js", relativePath: "extensions/cursor-agent-host/dist/main.js", file: "cursor-agent-host.main.js", kind: "agent-host", backup: "cursor-agent-host.original.js" },
+  { key: "vs/workbench/workbench.anysphere-ui.js", relativePath: "out/vs/workbench/workbench.anysphere-ui.js", file: "workbench.anysphere-ui.js", kind: "picker-ui", backup: "workbench.anysphere-ui.original.js" },
+];
+type CompatibilityTarget = (typeof TARGET_SPECS)[number] & { path: string };
+type InspectedTarget = CompatibilityTarget & { source: string } & ReturnType<typeof anchorCounts>;
 
 export interface CompatibilityOptions {
   allowOriginalApp?: boolean;
@@ -114,8 +134,107 @@ export interface CompatibilityPlan {
   patchedProductHash: string;
 }
 
+function countOccurrences(source: string, literal: string): number {
+  let count = 0;
+  for (let at = source.indexOf(literal); at >= 0; at = source.indexOf(literal, at + literal.length)) count++;
+  return count;
+}
+
+function identifierStart(source: string, end: number): number {
+  while (end > 0 && /[\w$]/.test(source[end - 1])) end--;
+  return end;
+}
+
+function factoryMatches(source: string, marker: number) {
+  if (marker < 0) return [];
+  const start = Math.max(0, marker - 5999);
+  return [...source.slice(start, marker).matchAll(FACTORY)].map(match => {
+    match.index! += start;
+    return match;
+  });
+}
+
+function nativeTypeBindings(source: string) {
+  const literal = '.makeMessageType("agent.v1.';
+  const bindings = new Map<string, string[]>();
+  const type = /([\w$]+)"/y;
+  for (let at = source.indexOf(literal); at >= 0; at = source.indexOf(literal, at + literal.length)) {
+    const factory = identifierStart(source, at);
+    if (factory === at || source[factory - 1] !== "=") continue;
+    const end = factory - 1;
+    const start = identifierStart(source, end);
+    if (start === end) continue;
+    type.lastIndex = at + literal.length;
+    const match = type.exec(source);
+    if (!match) continue;
+    const names = bindings.get(match[1]) ?? [];
+    names.push(source.slice(start, end));
+    bindings.set(match[1], names);
+  }
+  return bindings;
+}
+
+function glassListMatches(source: string): number[] {
+  const matches: number[] = [];
+  for (let at = source.indexOf(GLASS_LIST_START); at >= 0; at = source.indexOf(GLASS_LIST_START, at + GLASS_LIST_START.length)) {
+    if (identifierStart(source, at) < at) matches.push(at + 2);
+  }
+  return matches;
+}
+
 export function hasBridgeMarkers(source: string): boolean {
   return source.includes(START) || source.includes(END) || source.includes("__antigravityBridge") || /\/\* ANTIGRAVITY_[A-Z_]+ \*\//.test(source);
+}
+
+function agentExecCompatibility(source: string): ReturnType<typeof anchorCounts> {
+  const matches = [...source.matchAll(AGENT_EXEC_FLAG)];
+  const patched = countOccurrences(source, AGENT_EXEC_PATCH);
+  const count = matches.filter(match => match.groups?.flag !== AGENT_EXEC_PATCH).length;
+  const legacyOk = count + patched === 1 && matches.length === 1;
+  const bridgePatched = countOccurrences(source, HOST_EXEC_MARK);
+  const bridge = locateHostExecBridge(source);
+  const bridgeOk = Boolean(bridge) && bridgePatched <= 1 &&
+    (bridgePatched === 0 || (patched === 1 && source.startsWith(bridge!.code, bridge!.index)));
+  return {
+    adapter: patched > 0 || bridgePatched > 0,
+    ok: legacyOk && bridgeOk,
+    anchors: [
+      { id: "agent_exec_provider", count, patched, required: true, ok: legacyOk },
+      { id: "agent_host_exec_bridge", count: bridge && bridgePatched === 0 ? 1 : 0, patched: bridgePatched, required: true, ok: bridgeOk },
+    ],
+  };
+}
+
+function patchAgentExec(source: string): string {
+  const bridge = locateHostExecBridge(source);
+  if (!bridge) throw new Error("Cursor Agent Host Exec bridge anchor is missing or ambiguous.");
+  return (source.slice(0, bridge.index) + bridge.code + source.slice(bridge.index))
+    .replace(AGENT_EXEC_FLAG, "$<head>" + AGENT_EXEC_PATCH);
+}
+
+function pickerCompatibility(source: string): ReturnType<typeof anchorCounts> {
+  const adapter = PICKER_UI_SEAMS.some(({ mark }) => source.includes(mark));
+  const anchors = PICKER_UI_SEAMS.map(({ id, pattern, mark, expected }) => {
+    const patched = countOccurrences(source, mark);
+    const count = [...source.matchAll(pattern)].length;
+    return { id, count, patched, required: false, ok: !adapter || (patched === expected && count === 0) };
+  });
+  return { adapter, anchors, ok: anchors.every(anchor => anchor.ok) };
+}
+
+function canPatchPicker(anchors: CompatibilityAnchor[]): boolean {
+  return PICKER_UI_SEAMS.every((seam, index) => anchors[index].count === seam.expected);
+}
+
+function patchPicker(source: string): string {
+  return source.replace(PICKER_GROUPS, (_all, head: string, groups: string) =>
+    head + PICKER_GROUPS_MARK +
+    "(__agGroups=>globalThis.__antigravityBridge?.orderPickerGroups?.(__agGroups)??__agGroups)(" + groups + ")")
+    .replace(PICKER_BADGE_STYLE, (_all, head: string, tail: string, badge: string) =>
+      head + PICKER_BADGE_MARK + 'style:' + badge + '.label==="Antigravity"?{textTransform:"none"}:void 0,' + tail)
+    .replace(PICKER_WIDTH, (_all, head: string, width: string, tail: string, models: string) =>
+      head + "__agMenuWidth" + tail + PICKER_WIDTH_MARK +
+      width + "=globalThis.__antigravityBridge?.pickerMenuWidth?.(" + models + ",__agMenuWidth)??__agMenuWidth,");
 }
 
 // Runtime revision is diagnostic metadata, never a host version gate.
@@ -133,25 +252,25 @@ export function digest(value: string | Buffer): string {
 export function anchorCounts(source: string): { adapter: boolean; ok: boolean; anchors: CompatibilityAnchor[] } {
   const endAt = source.startsWith(START) ? source.indexOf(END) : -1;
   const body = endAt >= 0 ? source.slice(endAt + END.length) : source;
-  const marker = body.indexOf('"promise-client.js"');
-  const factories = marker < 0 ? 0 : [...body.matchAll(FACTORY)]
-    .filter((match) => (match.index ?? -1) < marker && (match.index ?? -1) > marker - 6000).length;
+  const factories = factoryMatches(body, body.indexOf(PROMISE_CLIENT)).length;
   const wrappedFactories = [...body.matchAll(WRAPPED_FACTORY)].length;
-  const getterCount = body.split(MODEL_GETTER).length - 1;
-  const bridgeGetterCount = body.split(BRIDGE_GETTER).length - 1;
-  const glassSeams = body.split(GLASS_SEAM_TEXT).length - 1;
+  const getterCount = countOccurrences(body, MODEL_GETTER);
+  const bridgeGetterCount = countOccurrences(body, BRIDGE_GETTER);
+  const glassSeams = countOccurrences(body, GLASS_SEAM_TEXT);
+  const strategies = [...body.matchAll(STRATEGY)].length;
+  const patchedStrategies = [...body.matchAll(STRATEGY_PATCH)].length;
+  const types = nativeTypeBindings(body);
   const availability = availabilityMatches(body);
   const modelAvailabilityGuards = availability.filter(match => !match.patched).length;
   const modelAvailabilitySeams = availability.filter(match => match.patched).length;
   const anchors: CompatibilityAnchor[] = [
-    { id: "promise_client", count: body.split('"promise-client.js"').length - 1, patched: 0, required: true, ok: false },
+    { id: "promise_client", count: countOccurrences(body, PROMISE_CLIENT), patched: 0, required: true, ok: false },
     { id: "client_factory", count: factories, patched: wrappedFactories, required: true, ok: false },
     { id: "model_getter", count: getterCount, patched: bridgeGetterCount, required: true, ok: false },
-    { id: "turn_strategy", count: [...body.matchAll(STRATEGY)].length, patched: [...body.matchAll(STRATEGY_PATCH)].length, required: false, ok: false },
-    ...([...NATIVE_TYPES, ...((body.match(STRATEGY)?.length || body.match(STRATEGY_PATCH)?.length) ? ["AgentServerMessage"] : [])]).map((type) => {
-      const pattern = new RegExp('([\\w$]+)=([\\w$]+)\\.makeMessageType\\("agent\\.v1\\.' + type + '"', "g");
-      return { id: "type_" + type, count: [...body.matchAll(pattern)].length, patched: 0, required: true, ok: false };
-    }),
+    { id: "turn_strategy", count: strategies, patched: patchedStrategies, required: false, ok: false },
+    ...[...NATIVE_TYPES, ...(strategies || patchedStrategies ? ["AgentServerMessage"] : [])].map(type => ({
+      id: "type_" + type, count: types.get(type)?.length ?? 0, patched: 0, required: true, ok: false,
+    })),
     {
       id: "agent_host",
       count: [...body.matchAll(new RegExp(AGENT_HOST_ASSIGN.source, "g"))].length,
@@ -168,7 +287,7 @@ export function anchorCounts(source: string): { adapter: boolean; ok: boolean; a
     },
     {
       id: "glass_list",
-      count: [...body.matchAll(new RegExp(GLASS_BASE_LIST.source, "g"))].length,
+      count: glassListMatches(body).length,
       patched: glassSeams,
       required: false,
       ok: false,
@@ -181,11 +300,14 @@ export function anchorCounts(source: string): { adapter: boolean; ok: boolean; a
     ["provider_settings", SETTINGS_PICKER, SETTINGS_PICKER_MARK],
     ["provider_props", PICKER_PROPS, PICKER_PROPS_MARK],
   ] as const) {
-    anchors.push({ id, count: [...body.matchAll(pattern)].length, patched: body.split(mark).length - 1, required: false, ok: false });
+    anchors.push({ id, count: [...body.matchAll(pattern)].length, patched: countOccurrences(body, mark), required: false, ok: false });
   }
   for (const anchor of anchors) {
     const total = anchor.count + anchor.patched;
     anchor.ok = anchor.required ? total === 1 : total <= 1;
+  }
+  if (PICKER_UI_SEAMS.some(({ mark }) => body.includes(mark))) {
+    anchors.push(...pickerCompatibility(body).anchors);
   }
   return { adapter: endAt >= 0, ok: anchors.every((anchor) => anchor.ok), anchors };
 }
@@ -224,11 +346,10 @@ export function patchSource(
   config: { url: string; token: string },
 ): string {
   if (source.includes(START)) throw new Error("Antigravity compatibility is already installed.");
-  const marker = source.indexOf('"promise-client.js"');
+  const marker = source.indexOf(PROMISE_CLIENT);
   if (marker < 0) throw new Error("Cursor model client entry was not found.");
 
-  const candidates = [...source.matchAll(FACTORY)]
-    .filter((match) => (match.index ?? -1) < marker && (match.index ?? -1) > marker - 6000);
+  const candidates = factoryMatches(source, marker);
   if (candidates.length !== 1) throw new Error("Cursor gRPC client factory is ambiguous.");
 
   const match = candidates[0];
@@ -238,21 +359,22 @@ export function patchSource(
   const strategies = [...source.matchAll(STRATEGY)];
   if (strategies.length > 1) throw new Error("Cursor turn execution strategy is ambiguous.");
   const nativeTypes = strategies.length ? [...NATIVE_TYPES, "AgentServerMessage"] : [...NATIVE_TYPES];
-  // An optional native host capability must not prevent the existing model
-  // and turn route from working on a host that does not expose that type.
-  const optionalReadArgs = [...source.matchAll(/([\w$]+)=([\w$]+)\.makeMessageType\("agent\.v1\.ReadArgs"/g)];
-  if (optionalReadArgs.length === 1) nativeTypes.push("ReadArgs");
+  const types = nativeTypeBindings(source);
+  // Optional native host executor arg types must not prevent the existing model
+  // and turn route from working on a host that does not expose a given type.
+  for (const optionalType of ["ReadArgs", "WriteArgs", "DeleteArgs", "ShellArgs", "GrepArgs", "LsArgs", "DiagnosticsArgs"]) {
+    if (types.get(optionalType)?.length === 1) nativeTypes.push(optionalType);
+  }
   const typeCases = nativeTypes.map((type) => {
-    const pattern = new RegExp('([\\w$]+)=([\\w$]+)\\.makeMessageType\\("agent\\.v1\\.' + type + '"', "g");
-    const found = [...source.matchAll(pattern)];
-    if (found.length !== 1) throw new Error("Cursor native message type is missing or ambiguous: " + type);
-    return `case ${JSON.stringify(type)}:return ${found[0][1]};`;
+    const found = types.get(type);
+    if (found?.length !== 1) throw new Error("Cursor native message type is missing or ambiguous: " + type);
+    return `case ${JSON.stringify(type)}:return ${found[0]};`;
   });
 
-  if (source.split(MODEL_GETTER).length !== 2) throw new Error("Cursor model catalogue getter is missing or ambiguous.");
+  if (countOccurrences(source, MODEL_GETTER) !== 1) throw new Error("Cursor model catalogue getter is missing or ambiguous.");
   if (!renderer.includes("__ANTIGRAVITY_BRIDGE_CONFIG__")) throw new Error("Renderer configuration placeholder is missing.");
 
-  const runtime = renderer.replace("__ANTIGRAVITY_BRIDGE_CONFIG__", JSON.stringify(config)) +
+  const runtime = renderer.replace("__ANTIGRAVITY_BRIDGE_CONFIG__", JSON.stringify({ ...config, preferredModelKeys })) +
     `\nglobalThis.__antigravityBridge.nativeType=function(name){switch(name){${typeCases.join("")}default:throw new Error("Unsupported native type")}};`;
 
   let body = (
@@ -275,10 +397,10 @@ export function patchSource(
     body = body.slice(0, a.insert) + seam + body.slice(a.insert);
   }
 
-  const glassLists = [...body.matchAll(GLASS_BASE_LIST)];
+  const glassLists = glassListMatches(body);
   if (glassLists.length > 1) throw new Error("Cursor Glass extension allowlist is ambiguous.");
   if (glassLists.length === 1) {
-    const at = (glassLists[0].index ?? 0) + glassLists[0][0].indexOf("[") + 1;
+    const at = glassLists[0];
     body = body.slice(0, at) + GLASS_SEAM_TEXT + body.slice(at);
   }
 
@@ -292,8 +414,13 @@ export function patchSource(
     head + LEGACY_PICKER_MARK + "return globalThis.__antigravityBridge?.filterVisibleModels?.(" + variable + ")??" + variable + tail);
   body = body.replace(SETTINGS_PICKER, (_all, expression: string) =>
     "return " + SETTINGS_PICKER_MARK + "(function(__agModels){return globalThis.__antigravityBridge?.filterVisibleModels?.(__agModels)??__agModels})(" + expression + ")");
-  body = body.replace(PICKER_PROPS, (_all, head: string, models: string, ids: string, middle: string, hideAuto: string) =>
-    head + PICKER_PROPS_MARK + "(function(__agIds){return globalThis.__antigravityBridge?.preferredVisibleIds?.(__agIds," + models + "())??__agIds})(" + ids + ")" + middle + "(" + hideAuto + "||globalThis.__antigravityBridge?.isProviderActive?.()===true)");
+  body = body.replace(PICKER_PROPS, (_all, head: string, models: string, ids: string) =>
+    head + PICKER_PROPS_MARK + "(function(__agIds){return globalThis.__antigravityBridge?.preferredVisibleIds?.(__agIds," + models + "())??__agIds})(" + ids + ")");
+  // Older Cursor releases embed the picker in both Workbench files.
+  if (body.includes('"data-testid":"model-picker-badge"') &&
+    canPatchPicker(pickerCompatibility(body).anchors)) {
+    body = patchPicker(body);
+  }
   body = patchExecutionLocality(body);
   return START + "\n" + runtime + "\n" + END + "\n" + body;
 }
@@ -318,7 +445,7 @@ export class CursorCompatibility {
   private readonly storagePath: string;
   private readonly rendererPath: string;
   private readonly productPath: string;
-  private readonly targets: Array<(typeof TARGET_SPECS)[number] & { path: string }>;
+  private readonly targets: CompatibilityTarget[];
   private readonly options: CompatibilityOptions;
 
   constructor(appRoot: string, storagePath: string, rendererPath: string, options: CompatibilityOptions = {}) {
@@ -328,28 +455,67 @@ export class CursorCompatibility {
     this.productPath = path.join(this.appRoot, "product.json");
     this.options = options;
     this.targets = TARGET_SPECS
-      .filter((target) => target.kind === "desktop" || pathExistsSync(path.join(this.appRoot, "out", "vs", "workbench", target.file)))
-      .filter((target) => target.kind === "desktop" ? pathExistsSync(path.join(this.appRoot, "out", "vs", "workbench", target.file)) : true)
-      .map((target) => ({ ...target, path: path.join(this.appRoot, "out", "vs", "workbench", target.file) }));
+      .map(target => ({ ...target, path: path.join(this.appRoot, target.relativePath) }))
+      .filter(target => pathExistsSync(target.path));
+  }
+
+  private analyze(target: CompatibilityTarget, source: string) {
+    if (target.kind === "agent-host") return agentExecCompatibility(source);
+    if (target.kind === "picker-ui") return pickerCompatibility(source);
+    return (this.options.syntheticFixture ? anchorCounts : nativeCompatibility)(source);
+  }
+
+  async inspectTargets(): Promise<InspectedTarget[]> {
+    return Promise.all(this.targets.map(async target => {
+      const source = await fs.readFile(target.path, "utf8");
+      return { ...target, source, ...this.analyze(target, source) };
+    }));
   }
 
   async anchors() {
-    const result = [];
-    for (const target of this.targets) {
-      const source = await fs.readFile(target.path, "utf8");
-      result.push({ kind: target.kind, file: target.file, ...(this.options.syntheticFixture ? anchorCounts(source) : nativeCompatibility(source)) });
-    }
-    return result;
+    return (await this.inspectTargets()).map(({ kind, file, adapter, ok, anchors }) => ({ kind, file, adapter, ok, anchors }));
   }
 
-  async runtimeRevisions(): Promise<{ expected?: number; installed: Array<{ kind: string; revision?: number }>; outdated: boolean }> {
+  // Only patched Workbenches need classification before the elevated helper
+  // runs. It validates every full original and generated anchor before writing.
+  async hasWorkbenchRuntime(): Promise<boolean> {
+    const start = Buffer.from(START);
+    for (const target of this.targets) {
+      if (target.kind !== "desktop" && target.kind !== "glass") continue;
+      const file = await fs.open(target.path, "r");
+      try {
+        const { buffer } = await file.read(Buffer.alloc(start.length), 0, start.length, 0);
+        if (buffer.equals(start)) return true;
+      } finally {
+        await file.close();
+      }
+    }
+    return false;
+  }
+
+  targetFiles(): string[] {
+    return this.targets.map(target => target.path);
+  }
+
+  async runtimeRevisions(): Promise<{ expected?: number; installed: Array<{ kind: string; revision?: number }>; outdated: boolean; agentExecUpgradeNeeded: boolean }> {
     const expected = rendererRevision(await fs.readFile(this.rendererPath, "utf8"));
     const installed = [];
+    let agentExecUpgradeNeeded = false;
     for (const target of this.targets) {
+      if (target.kind === "picker-ui") continue;
       const source = await fs.readFile(target.path, "utf8");
+      if (target.kind === "agent-host") {
+        const result = agentExecCompatibility(source);
+        agentExecUpgradeNeeded = result.ok && result.anchors.some(anchor => anchor.patched === 0);
+        continue;
+      }
       if (source.startsWith(START)) installed.push({ kind: target.kind, revision: rendererRevision(source) });
     }
-    return { expected, installed, outdated: expected !== undefined && installed.some(t => t.revision !== expected) };
+    return {
+      expected, installed,
+      outdated: expected !== undefined && installed.some(t => t.revision !== expected),
+      agentExecUpgradeNeeded: installed.length > 0 && agentExecUpgradeNeeded,
+    };
   }
 
   // Restoration only needs to know whether our own modifications remain.
@@ -361,20 +527,28 @@ export class CursorCompatibility {
     return false;
   }
 
-  async plan(config: { url: string; token: string }): Promise<CompatibilityPlan> {
+  async plan(config: { url: string; token: string }, inspected?: InspectedTarget[]): Promise<CompatibilityPlan> {
     if (!this.targets.some(target => target.kind === "desktop")) throw new Error("Cursor desktop Workbench is missing.");
+    if (inspected && (inspected.length !== this.targets.length ||
+      inspected.some((target, index) => target.path !== this.targets[index].path))) {
+      throw new Error("Compatibility snapshot does not match this Cursor installation.");
+    }
     const renderer = await fs.readFile(this.rendererPath, "utf8");
     const targets: CompatibilityTargetPlan[] = [];
-    for (const target of this.targets) {
-      const source = await fs.readFile(target.path, "utf8");
-      const analyze = this.options.syntheticFixture ? anchorCounts : nativeCompatibility;
-      const before = analyze(source);
+    for (const { source, adapter, ok, anchors, ...target } of inspected ?? await this.inspectTargets()) {
+      const before = { adapter, ok, anchors };
       if (!before.ok || before.adapter) {
         throw new Error(target.file + ": incompatible native seams: " + before.anchors.filter(a => !a.ok).map(a => a.id + "=" + (a.count + a.patched)).join(", "));
       }
-      const patched = patchSource(source, renderer, config);
-      const after = analyze(patched);
-      if (!after.ok || !after.adapter || after.anchors.some(a => FULL_NATIVE_ANCHORS.has(a.id) && a.count === 1 && a.patched !== 1 && !a.id.startsWith("type_"))) {
+      // Hosts with a different picker layout still use the native model and
+      // badge fields. Only patch this optional shared bundle on an exact match.
+      if (target.kind === "picker-ui" && !canPatchPicker(anchors)) continue;
+      const patched = target.kind === "picker-ui" ? patchPicker(source) :
+        target.kind === "agent-host" ? patchAgentExec(source) : patchSource(source, renderer, config);
+      const after = this.analyze(target, patched);
+      if (!after.ok || !after.adapter || after.anchors.some(a => target.kind === "agent-host"
+        ? a.patched !== 1
+        : FULL_NATIVE_ANCHORS.has(a.id) && a.count === 1 && a.patched !== 1 && !a.id.startsWith("type_"))) {
         throw new Error(target.file + ": generated adapter did not pass native seam verification.");
       }
       targets.push({
@@ -517,13 +691,13 @@ export class CursorCompatibility {
     // Preflight every affected file before writing any of them. A clean host
     // update is not a conflict; an unknown file still containing our patch is.
     for (const target of journal.targets) {
-      const spec = TARGET_SPECS.find(item => samePath(path.join(this.appRoot, "out", "vs", "workbench", item.file), target.file));
+      const spec = TARGET_SPECS.find(item => samePath(path.join(this.appRoot, item.relativePath), target.file));
       if (!spec || target.backupFile !== spec.backup) throw new Error("Unexpected recovery target.");
       const current = await fs.readFile(target.file).catch(error => {
         if ((error as NodeJS.ErrnoException).code === "ENOENT" && spec.kind !== "desktop") return undefined;
         throw error;
       });
-      if (!current) continue; // newer Cursor may no longer ship Glass
+      if (!current) continue; // Newer Cursor may drop an optional compatibility target.
       const currentHash = digest(current);
       if (currentHash === target.originalHash || (currentHash !== target.patchedHash && !hasBridgeMarkers(current.toString("utf8")))) {
         currentTargets.push({ key: spec.key, patchedHash: target.patchedHash, originalHash: target.originalHash, finalHash: currentHash, restore: false });
