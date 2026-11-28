@@ -423,8 +423,7 @@
       for (const variant of variants) {
         const id = prefix + variant.id;
         const displayName = bridgeModelDisplayName(model, variant);
-        // Provider identity is rendered by modelPickerBadges; keep the model label itself clean.
-        const shortName = displayName;
+        const shortName = displayName + '\u00b7Antigravity';
         if (agent) {
           entries.push({
             modelId: id, displayModelId: id, displayName, displayNameShort: displayName,
@@ -1222,7 +1221,7 @@
     }
   }
   globalThis.__antigravityBridge = {
-    version: 24,
+    version: 23,
     isProviderActive: () => providerActive,
     filterVisibleModels,
     preferredVisibleIds,
