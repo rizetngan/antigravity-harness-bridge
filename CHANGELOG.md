@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Model picker clarity**: Keep Antigravity as a separate native source badge instead of appending it to every model label. Preserve Thinking depth in the picker row and keep the selected model name uncluttered.
+
 ## 1.4.0 — 2026-11-28
 
 - **Native multimodal image input**: Forward Cursor inline and `blobStore` image attachments through official ACP `image` content blocks. Supports mixed text+image and image-only turns, preserves native chat attachments, and checks model capability, format and size before sending.

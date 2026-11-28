@@ -192,9 +192,9 @@ test("uses a native Antigravity badge with clean picker labels and distinct trig
   assert.equal(entry.vendorName,"Antigravity");
   assert.equal(entry.clientDisplayName,"Gemini Test");
   assert.deepEqual(JSON.parse(JSON.stringify(entry.modelPickerBadges)), [{label:"Antigravity",variant:2,dismissOnSelection:false}]);
-  assert.equal(entry.inputboxShortModelName,"Gemini Test\u00b7Antigravity");
+  assert.equal(entry.inputboxShortModelName,"Gemini Test");
   assert.equal(entry.variants[1].displayName,"Gemini Test \u00b7 High");
-  assert.equal(entry.variants[1].displayNameOutsidePicker,"Gemini Test\u00b7Antigravity \u00b7 High");
+  assert.equal(entry.variants[1].displayNameOutsidePicker,"Gemini Test \u00b7 High");
   assert.equal(entry.variants[1].variantStringRepresentation,"antigravity/gemini-test[reasoning_effort=high]");
   await t.strategy.executeTurn(t.turn);
   const req=t.requests.find(r=>r.url.endsWith("/start")).body.first.runRequest;
