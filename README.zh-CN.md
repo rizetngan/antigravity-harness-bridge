@@ -48,6 +48,11 @@ SHA-256：以 GitHub Release 页面显示的资产摘要为准。
 - 按模型 ID 精确分流：Antigravity 请求进入官方 ACP；Cursor 模型与 Auto 保留 Cursor 原生执行链。
 - 不静默回退到 Cursor 计费模型。上游模型不可用时明确报错。
 
+<p align="center">
+<img src="docs/images/v140-native-picker-badges.webp" width="380" alt="V1.4.0 Cursor 原生模型选择器，模型名称清晰，Antigravity 来源徽章独立显示">
+<br><sub><strong>V1.4.0 · 原生模型选择器</strong> Gemini 4 系列优先置顶，模型名称保留 Thinking 深度，Antigravity 以独立原生徽章呈现。</sub>
+</p>
+
 ### 2. 保留 Cursor 原生 Agent 工具体验
 
 Antigravity 不只是把回答文本送回 Cursor。支持的工具操作会交由发起当前对话的 Cursor 原生执行上下文处理：
@@ -103,7 +108,7 @@ flowchart LR
 
 ## 产品实机截图
 
-以下均为项目此前验收过程中留存的真实界面截图，展示已经建立的 Cursor 原生工作流；它们不是 V1.4.0 新增图片输入或重启界面的截图。
+上方「核心体验 1」已展示 V1.4.0 模型选择器截图。下方图库保留项目此前验收基线的真实界面截图，用于展示既有 Cursor 原生工作流，不冒充 V1.4.0 新增图片输入或重启界面的截图。
 
 <table>
 <tr>
@@ -134,7 +139,7 @@ flowchart LR
 </tr>
 </table>
 
-V1.4.0 新增的图片附件透传、Antigravity 原生来源徽章和一键重启，详见[发布说明](https://github.com/rizetngan/antigravity-harness-bridge/releases/tag/v1.4.0)与[V1.4.0 验收记录](docs/validation/v1.4.0.md)。新版专属截图将在从 V1.4.0 实际界面采集后补入，不使用历史画面冒充。
+上方已补入 V1.4.0 原生模型选择器实机图。图片输入与重启界面的截图将在对应真实操作流程采集后补入，不使用历史画面冒充。功能范围与验收证据见[V1.4.0 发布说明](https://github.com/rizetngan/antigravity-harness-bridge/releases/tag/v1.4.0)和[V1.4.0 验收记录](docs/validation/v1.4.0.md)。
 
 ## 与其他接入方式的区别
 

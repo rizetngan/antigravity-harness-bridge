@@ -19,5 +19,6 @@
 | macos-cursor-picker.png | 停止 Antigravity 服务后，Cursor 原生模型目录恢复的实机画面 |
 | macos-management.png | macOS 管理面板实机画面，捕获时显示账号连接与模型目录状态 |
 | macos-native-chat.png | macOS 原生聊天实机画面，展示 Gemini 4 Hydrogen Low 的真实回复 |
+| v140-native-picker-badges.webp | V1.4.0 原生模型选择器截图：Gemini 4 系列优先展示、模型名称与 Thinking 深度清晰排列，Antigravity 来源徽章独立显示 |
 
-这些截图用于证明已有原生 Cursor 工作流的实际形态。它们不是 V1.4.0 新增图片输入、模型徽章或重启体验的专属截图；V1.4.0 的具体功能和验收范围以 [V1.4.0 验收记录](../validation/v1.4.0.md) 为准。
+历史截图用于证明已有原生 Cursor 工作流的实际形态；v140-native-picker-badges.webp 是本次补入的 V1.4.0 模型选择器展示图。图片输入与重启体验的专属截图尚待对应真实操作流程采集，V1.4.0 的具体功能和验收范围以 [V1.4.0 验收记录](../validation/v1.4.0.md) 为准。

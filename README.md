@@ -48,6 +48,11 @@ The adapter requires Cursor and the separately installed [official Google Antigr
 - Strict model-ID routing: Antigravity turns use official ACP; Cursor models and Auto retain Cursor's native execution route.
 - No silent fallback to a Cursor-billed model. Unavailable upstream models produce a visible error.
 
+<p align="center">
+<img src="docs/images/v140-native-picker-badges.webp" width="380" alt="V1.4.0 Cursor native model picker with clean model names and separate Antigravity source badges">
+<br><sub><strong>V1.4.0 · Native model picker</strong> — Gemini 4 models appear first, Thinking depth stays visible, and Antigravity is identified by a separate native badge.</sub>
+</p>
+
 ### 2. Keep Cursor's native Agent tools and approvals
 
 Antigravity does more than return assistant text. Supported tool operations are delegated to the originating Cursor native execution context:
@@ -103,7 +108,7 @@ This is not a Cursor fork or an OpenAI API proxy. It is an opt-in, version-aware
 
 ## Product screenshots
 
-These are real UI captures from the project's earlier acceptance baselines. They show the native Cursor workflow already established by the project; they are not presented as screenshots of V1.4.0's newly added image-input or restart UI.
+The V1.4.0 model-picker capture appears under Highlights above. The gallery below preserves real UI captures from earlier acceptance baselines; these show the established native Cursor workflow and are not presented as screenshots of V1.4.0's newly added image-input or restart UI.
 
 <table>
 <tr>
@@ -134,7 +139,7 @@ These are real UI captures from the project's earlier acceptance baselines. They
 </tr>
 </table>
 
-V1.4.0's image attachment forwarding, native Antigravity source badge and one-click restart are documented in the [release notes](https://github.com/rizetngan/antigravity-harness-bridge/releases/tag/v1.4.0) and [validation record](docs/validation/v1.4.0.md). New-version-specific screenshots will be added after they are captured from the V1.4.0 UI.
+V1.4.0's native model-picker screenshot is shown above. Image-input and restart-UI screenshots will be added when captured from their respective live flows. Feature scope and validation evidence are documented in the [release notes](https://github.com/rizetngan/antigravity-harness-bridge/releases/tag/v1.4.0) and [validation record](docs/validation/v1.4.0.md).
 
 ## How it compares
 
