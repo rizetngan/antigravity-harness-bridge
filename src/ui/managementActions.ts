@@ -1,8 +1,9 @@
 import type { AntigravityGateway } from "../gateway/AntigravityGateway.js";
+import type { CompatibilityState } from "../cursor/compat.js";
 
 export type PatchState = "checking" | "disabled" | "enabled" | "partial" | "unsupported";
 import type { CliResult } from "../cliSetup.js";
-export type PanelState = AntigravityGateway["panelStatus"] & { patch: PatchState; reload: boolean; version: string; cli: CliResult };
+export type PanelState = AntigravityGateway["panelStatus"] & { patch: PatchState; compatibility?: CompatibilityState; reload: boolean; version: string; cli: CliResult };
 export const actions = {
   setup: "antigravityCursor.setupCli",
   checkCli: "antigravityCursor.checkCli",
@@ -21,9 +22,9 @@ export function allowedAction(action: unknown, state: PanelState): action is Pan
   if (action === "logs") return true;
   if (action === "reload") return state.reload;
   if (state.reload || state.patch === "checking") return false;
-  if (action === "setup") return state.cli.status === "missing" && !state.active && ["disabled", "enabled"].includes(state.patch);
+  if (action === "setup") return state.cli.status === "missing" && !state.active && ["disabled", "enabled", "partial"].includes(state.patch);
   if (action === "checkCli") return state.cli.status === "error" || state.cli.status === "missing";
-  if (action === "enable") return state.patch === "disabled" && state.cli.status === "ready";
+  if (action === "enable") return ["disabled", "partial"].includes(state.patch) && state.cli.status === "ready" && !state.active;
   if (action === "restore") return ["enabled", "partial", "unsupported"].includes(state.patch) && !state.active;
   if (action === "login") return state.cli.status === "ready" && !state.active;
   if (action === "stop") return state.running && !state.active;

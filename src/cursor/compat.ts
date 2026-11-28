@@ -1,8 +1,10 @@
 import { createHash, randomBytes } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { spawn } from "node:child_process";
+import { parseExpressionAt, tokenizer, type FunctionExpression, type Node } from "acorn";
 import { preferredModelKeys } from "../catalog/modelCatalog.ts";
-import { samePath } from "../platform.ts";
+import { resolveNodeExecutable, samePath } from "../platform.ts";
 import { HOST_EXEC_MARK, locateHostExecBridge } from "./agentHostExec.ts";
 
 export const START = "/* ANTIGRAVITY_BRIDGE_RUNTIME_START v1 */";
@@ -10,6 +12,8 @@ export const END = "/* ANTIGRAVITY_BRIDGE_RUNTIME_END v1 */";
 export const EXTENSION_ID = "rizetngan.antigravity-cursor";
 
 const MODEL_GETTER = "getAvailableDefaultModels(){return[...this._availableDefaultModels()]}";
+const GETTER_HEAD = "getAvailableDefaultModels(){";
+const GETTER_MARK = "/* ANTIGRAVITY_MODEL_GETTER */";
 const PROMISE_CLIENT = '"promise-client.js"';
 const BRIDGE_GETTER = "getAvailableDefaultModels(){/* ANTIGRAVITY_MODEL_GETTER */return globalThis.__antigravityBridge?globalThis.__antigravityBridge.mergeModels(this,[...this._availableDefaultModels()]):[...this._availableDefaultModels()]}";
 const AGENT_HOST_ASSIGN = /this\._agentHostEnabled=[^,;]{1,200},/;
@@ -45,7 +49,7 @@ const GLASS_SEAM_TEXT = GLASS_SEAM_MARK + JSON.stringify(EXTENSION_ID) + ",";
  // Only copy its locality to the existing session options. Never infer locality from path spelling.
 const EXEC_ACCESSOR = /createRemoteAccessor\(([\w$]+(?:,[\w$]+){7})\)\{/g;
 const EXEC_OPTIONS = /agentHostSessionOptionsBase:\{workspacePaths:([\w$]+)\.workspacePaths,worktreeMainPath:\1\.worktreeMainPath,isGlassRoot:\1\.isGlassRoot,/g;
-export function patchExecutionLocality(source: string): string {
+export function patchExecutionLocality(source: string, edits?: PatchEdit[]): string {
   const matches = [...source.matchAll(EXEC_ACCESSOR)];
   if (matches.length !== 1) return source;
   const match = matches[0];
@@ -55,7 +59,7 @@ export function patchExecutionLocality(source: string): string {
   const options = [...section.matchAll(EXEC_OPTIONS)];
   if (options.length !== 1) return source;
   const at = start + options[0].index! + options[0][0].length;
-  return source.slice(0, at) + "/* ANTIGRAVITY_EXEC_LOCALITY */__agLocalExecution:(" + authority + "==null)," + source.slice(at);
+  return source.slice(0, at) + recordEdit(edits, "", "/* ANTIGRAVITY_EXEC_LOCALITY */__agLocalExecution:(" + authority + "==null),") + source.slice(at);
 }
 
 const NATIVE_TYPES = ["UserMessage", "ConversationStep", "ConversationTurnStructure"];
@@ -95,7 +99,24 @@ const TARGET_SPECS = [
   { key: "vs/workbench/workbench.anysphere-ui.js", relativePath: "out/vs/workbench/workbench.anysphere-ui.js", file: "workbench.anysphere-ui.js", kind: "picker-ui", backup: "workbench.anysphere-ui.original.js" },
 ];
 type CompatibilityTarget = (typeof TARGET_SPECS)[number] & { path: string };
-type InspectedTarget = CompatibilityTarget & { source: string } & ReturnType<typeof anchorCounts>;
+type InspectedTarget = CompatibilityTarget & { source: string; hash: string } & ReturnType<typeof anchorCounts>;
+type PatchEdit = { before: string; after: string };
+type JournalTarget = {
+  file: string; backupFile: string; originalHash: string; patchedHash: string;
+  edits?: PatchEdit[]; runtimeHash?: string;
+};
+type Journal = {
+  appRoot: string; backup: string; targets: JournalTarget[];
+  productHash: string; patchedProductHash: string; state: string;
+  mode?: "clean" | "coexisting";
+};
+export type CompatibilityState = {
+  status: "clean" | "coexisting_ready" | "enabled" | "overwritten_or_partial" | "incompatible";
+  reason?: "host_updated" | "external_overwritten";
+  externalModified: boolean;
+  files: string[];
+  conflicts: string[];
+};
 
 export interface CompatibilityOptions {
   allowOriginalApp?: boolean;
@@ -121,6 +142,8 @@ export interface CompatibilityTargetPlan {
   patched: string;
   originalHash: string;
   patchedHash: string;
+  edits: PatchEdit[];
+  runtimeHash?: string;
 }
 
 export interface CompatibilityPlan {
@@ -132,6 +155,99 @@ export interface CompatibilityPlan {
   patchedProduct: Buffer;
   productHash: string;
   patchedProductHash: string;
+  mode: "clean" | "coexisting";
+}
+
+function recordEdit(edits: PatchEdit[] | undefined, before: string, after: string): string {
+  if (edits && before !== after) {
+    let start = 0, end = 0;
+    while (start < Math.min(before.length, after.length) && before[start] === after[start]) start++;
+    while (end < Math.min(before.length, after.length) - start &&
+      before[before.length - end - 1] === after[after.length - end - 1]) end++;
+    edits.push({ before: before.slice(start, before.length - end), after: after.slice(start, after.length - end) });
+  }
+  return after;
+}
+
+function runtimeBlock(source: string) {
+  const start = source.indexOf(START);
+  const end = source.indexOf(END, Math.max(start, 0));
+  if (start < 0 || end < 0 || countOccurrences(source, START) !== 1 || countOccurrences(source, END) !== 1) return;
+  const after = end + END.length;
+  return { start, end: after + Number(source[after] === "\n") };
+}
+
+function hasCall(node: Node, match: (call: import("acorn").CallExpression) => boolean): boolean {
+  if (node.type === "CallExpression" && match(node as import("acorn").CallExpression)) return true;
+  return Object.values(node).some(child =>
+    Array.isArray(child) ? child.some(item => item?.type && hasCall(item, match)) : child?.type && hasCall(child, match));
+}
+
+function withoutRuntime(source: string, block = runtimeBlock(source)): string {
+  return block ? source.slice(0, block.start) + source.slice(block.end) : source;
+}
+
+function checksum(hash: string) {
+  return Buffer.from(hash, "hex").toString("base64").replace(/=+$/, "");
+}
+
+function recordedChecksum(value?: string) {
+  return typeof value === "string" && /^[A-Za-z0-9+/]{43}=?$/.test(value) ? value.replace(/=$/, "") : undefined;
+}
+
+function applyInverse(source: string, edits: PatchEdit[]): string {
+  for (const { before, after } of [...edits].reverse()) {
+    const index = after ? source.indexOf(after) : -1;
+    if (index < 0 && (!before || source.includes(before))) continue;
+    if (index < 0 || source.indexOf(after, index + 1) >= 0) {
+      throw new Error("Cursor changed with the bridge still present. A recorded patch fragment is missing or ambiguous.");
+    }
+    source = source.slice(0, index) + before + source.slice(index + after.length);
+  }
+  if (hasBridgeMarkers(source)) throw new Error("Cursor changed with the bridge still present. Unrecognized Antigravity fragments remain.");
+  return source;
+}
+
+async function checkSyntax(source: string, file: string, appRoot: string): Promise<void> {
+  const node = process.versions.electron ? resolveNodeExecutable(appRoot) : process.execPath;
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(node, ["--check", "--input-type=module"], { stdio: ["pipe", "ignore", "ignore"], windowsHide: true });
+    const timer = setTimeout(() => child.kill(), 30_000);
+    const failed = () => reject(new Error(path.basename(file) + ": recovery syntax check failed with the bridge still present."));
+    child.once("error", failed);
+    child.once("close", code => {
+      clearTimeout(timer);
+      if (code === 0) resolve();
+      else failed();
+    });
+    child.stdin.on("error", () => child.kill());
+    child.stdin.end(source);
+  });
+}
+
+type Product = { checksums?: Record<string, string>; version?: string; commit?: string };
+type CompatibilitySnapshot = { targets: InspectedTarget[]; productBytes: Buffer; product: Product; journal?: Journal; state: CompatibilityState };
+
+function modelGetterMatches(source: string) {
+  const matches: Array<{ index: number; full: string; patched: boolean }> = [];
+  for (let index = source.indexOf(GETTER_HEAD); index >= 0; index = source.indexOf(GETTER_HEAD, index + GETTER_HEAD.length)) {
+    if (source.startsWith(MODEL_GETTER, index)) {
+      matches.push({ index, full: MODEL_GETTER, patched: false });
+      continue;
+    }
+    // Parse only this method, including any braces in strings, regexes or nested functions.
+    try {
+      const bodyStart = index + GETTER_HEAD.length;
+      const head = "function(){";
+      const method = parseExpressionAt(head + source.slice(bodyStart, bodyStart + 32_768), 0, { ecmaVersion: "latest" }) as FunctionExpression;
+      const full = source.slice(index, bodyStart + method.body.end - head.length);
+      if (!hasCall(method.body, ({ callee, arguments: args }) => args.length === 0 &&
+        callee.type === "MemberExpression" && !callee.computed && callee.object.type === "ThisExpression" &&
+        callee.property.type === "Identifier" && callee.property.name === "_availableDefaultModels")) continue;
+      matches.push({ index, full, patched: source.startsWith(GETTER_MARK, bodyStart) });
+    } catch { /* Unsupported method layout. The anchor remains missing. */ }
+  }
+  return matches;
 }
 
 function countOccurrences(source: string, literal: string): number {
@@ -145,12 +261,50 @@ function identifierStart(source: string, end: number): number {
   return end;
 }
 
-function factoryMatches(source: string, marker: number) {
+function factoryMatches(source: string, marker: number, exactOnly = false) {
   if (marker < 0) return [];
   const start = Math.max(0, marker - 5999);
-  return [...source.slice(start, marker).matchAll(FACTORY)].map(match => {
-    match.index! += start;
-    return match;
+  const section = source.slice(start, marker);
+  const exact = [...section.matchAll(FACTORY)].map(match => ({
+    index: start + match.index, full: match[0], name: match[1], service: match[2], transport: match[3], factory: match[4],
+  }));
+  if (exact.length || exactOnly) return exact;
+  const chained: typeof exact = [];
+  for (const match of section.matchAll(/function ([\w$]+)\(([\w$]+),([\w$]+)\)\{/g)) {
+    try {
+      const method = parseExpressionAt(section, match.index, { ecmaVersion: "latest" }) as FunctionExpression;
+      const full = section.slice(match.index, method.body.end);
+      if (!method.body.body.some(statement => statement.type === "ReturnStatement") || full.includes("__antigravityBridge")) continue;
+      if (!hasCall(method.body, ({ callee, arguments: args }) => callee.type === "Identifier" &&
+        args.length === 2 && args.every((argument, index) => argument.type === "Identifier" && argument.name === match[index + 2]))) continue;
+      chained.push({ index: start + match.index, full, name: match[1], service: match[2], transport: match[3], factory: "" });
+    } catch { /* The enclosing bundle extends past the bounded search window. */ }
+  }
+  return chained;
+}
+
+function strategyMatches(source: string) {
+  const exact = [...source.matchAll(STRATEGY)].map(match => ({ full: match[0], expression: match[1], chained: false }));
+  if (exact.length) return exact;
+  const head = "this._executionStrategy=";
+  return [...source.matchAll(/this\._executionStrategy=/g)].flatMap(({ index }) => {
+    if (source.startsWith(STRATEGY_MARK, index + head.length)) return [];
+    const tail = source.slice(index + head.length, index + head.length + 4096);
+    try {
+      let depth = 0;
+      for (const token of tokenizer(tail, { ecmaVersion: "latest" })) {
+        const label = token.type.label;
+        if (label === "," && depth === 0) {
+          const expression = tail.slice(0, token.start);
+          if (!/\?\.executionStrategy\?\?new [\w$]+\(this\.agentClientService\)/.test(expression)) return [];
+          parseExpressionAt(expression, 0, { ecmaVersion: "latest" });
+          return [{ full: head + expression + ",", expression, chained: true }];
+        }
+        if (["(", "[", "{", "${"].includes(label)) depth++;
+        if ([")", "]", "}"].includes(label) && --depth < 0) break;
+      }
+    } catch { /* Unrecognized initializer. */ }
+    return [];
   });
 }
 
@@ -205,11 +359,11 @@ function agentExecCompatibility(source: string): ReturnType<typeof anchorCounts>
   };
 }
 
-function patchAgentExec(source: string): string {
+function patchAgentExec(source: string, edits?: PatchEdit[]): string {
   const bridge = locateHostExecBridge(source);
   if (!bridge) throw new Error("Cursor Agent Host Exec bridge anchor is missing or ambiguous.");
-  return (source.slice(0, bridge.index) + bridge.code + source.slice(bridge.index))
-    .replace(AGENT_EXEC_FLAG, "$<head>" + AGENT_EXEC_PATCH);
+  return (source.slice(0, bridge.index) + recordEdit(edits, "", bridge.code) + source.slice(bridge.index))
+    .replace(AGENT_EXEC_FLAG, (whole, head: string) => recordEdit(edits, whole, head + AGENT_EXEC_PATCH));
 }
 
 function pickerCompatibility(source: string): ReturnType<typeof anchorCounts> {
@@ -226,21 +380,21 @@ function canPatchPicker(anchors: CompatibilityAnchor[]): boolean {
   return PICKER_UI_SEAMS.every((seam, index) => anchors[index].count === seam.expected);
 }
 
-function patchPicker(source: string): string {
-  return source.replace(PICKER_GROUPS, (_all, head: string, groups: string) =>
+function patchPicker(source: string, edits?: PatchEdit[]): string {
+  return source.replace(PICKER_GROUPS, (whole, head: string, groups: string) => recordEdit(edits, whole,
     head + PICKER_GROUPS_MARK +
-    "(__agGroups=>globalThis.__antigravityBridge?.orderPickerGroups?.(__agGroups)??__agGroups)(" + groups + ")")
-    .replace(PICKER_BADGE_STYLE, (_all, head: string, tail: string, badge: string) =>
-      head + PICKER_BADGE_MARK + 'style:' + badge + '.label==="Antigravity"?{textTransform:"none"}:void 0,' + tail)
-    .replace(PICKER_WIDTH, (_all, head: string, width: string, tail: string, models: string) =>
+    "(__agGroups=>globalThis.__antigravityBridge?.orderPickerGroups?.(__agGroups)??__agGroups)(" + groups + ")"))
+    .replace(PICKER_BADGE_STYLE, (whole, head: string, tail: string, badge: string) => recordEdit(edits, whole,
+      head + PICKER_BADGE_MARK + 'style:' + badge + '.label==="Antigravity"?{textTransform:"none"}:void 0,' + tail))
+    .replace(PICKER_WIDTH, (whole, head: string, width: string, tail: string, models: string) => recordEdit(edits, whole,
       head + "__agMenuWidth" + tail + PICKER_WIDTH_MARK +
-      width + "=globalThis.__antigravityBridge?.pickerMenuWidth?.(" + models + ",__agMenuWidth)??__agMenuWidth,");
+      width + "=globalThis.__antigravityBridge?.pickerMenuWidth?.(" + models + ",__agMenuWidth)??__agMenuWidth,"));
 }
 
 // Runtime revision is diagnostic metadata, never a host version gate.
 export function rendererRevision(source: string): number | undefined {
-  const end = source.startsWith(START) ? source.indexOf(END) : -1;
-  const body = end >= 0 ? source.slice(START.length, end) : source;
+  const block = runtimeBlock(source);
+  const body = block ? source.slice(block.start + START.length, block.end) : source;
   const match = /globalThis\.__antigravityBridge\s*=\s*\{\s*version:\s*(\d+)\b/.exec(body);
   return match ? Number(match[1]) : undefined;
 }
@@ -250,14 +404,16 @@ export function digest(value: string | Buffer): string {
 }
 
 export function anchorCounts(source: string): { adapter: boolean; ok: boolean; anchors: CompatibilityAnchor[] } {
-  const endAt = source.startsWith(START) ? source.indexOf(END) : -1;
-  const body = endAt >= 0 ? source.slice(endAt + END.length) : source;
-  const factories = factoryMatches(body, body.indexOf(PROMISE_CLIENT)).length;
+  const block = runtimeBlock(source);
+  const body = withoutRuntime(source, block);
   const wrappedFactories = [...body.matchAll(WRAPPED_FACTORY)].length;
-  const getterCount = countOccurrences(body, MODEL_GETTER);
-  const bridgeGetterCount = countOccurrences(body, BRIDGE_GETTER);
+  const factoryMarkers = countOccurrences(body, "/* ANTIGRAVITY_CLIENT_FACTORY */");
+  const factories = factoryMatches(body, body.indexOf(PROMISE_CLIENT), wrappedFactories + factoryMarkers > 0).length;
+  const getters = modelGetterMatches(body);
+  const getterCount = getters.filter(match => !match.patched).length;
+  const bridgeGetterCount = getters.filter(match => match.patched).length;
   const glassSeams = countOccurrences(body, GLASS_SEAM_TEXT);
-  const strategies = [...body.matchAll(STRATEGY)].length;
+  const strategies = strategyMatches(body).length;
   const patchedStrategies = [...body.matchAll(STRATEGY_PATCH)].length;
   const types = nativeTypeBindings(body);
   const availability = availabilityMatches(body);
@@ -265,7 +421,7 @@ export function anchorCounts(source: string): { adapter: boolean; ok: boolean; a
   const modelAvailabilitySeams = availability.filter(match => match.patched).length;
   const anchors: CompatibilityAnchor[] = [
     { id: "promise_client", count: countOccurrences(body, PROMISE_CLIENT), patched: 0, required: true, ok: false },
-    { id: "client_factory", count: factories, patched: wrappedFactories, required: true, ok: false },
+    { id: "client_factory", count: factories, patched: wrappedFactories + factoryMarkers, required: true, ok: false },
     { id: "model_getter", count: getterCount, patched: bridgeGetterCount, required: true, ok: false },
     { id: "turn_strategy", count: strategies, patched: patchedStrategies, required: false, ok: false },
     ...[...NATIVE_TYPES, ...(strategies || patchedStrategies ? ["AgentServerMessage"] : [])].map(type => ({
@@ -309,7 +465,9 @@ export function anchorCounts(source: string): { adapter: boolean; ok: boolean; a
   if (PICKER_UI_SEAMS.some(({ mark }) => body.includes(mark))) {
     anchors.push(...pickerCompatibility(body).anchors);
   }
-  return { adapter: endAt >= 0, ok: anchors.every((anchor) => anchor.ok), anchors };
+  const invalidRuntime = !block && (source.includes(START) || source.includes(END));
+  if (invalidRuntime) anchors.push({ id: "runtime_block", count: 0, patched: 0, required: true, ok: false });
+  return { adapter: Boolean(block), ok: anchors.every((anchor) => anchor.ok), anchors };
 }
 
 // A plan can only be considered native-provider compatible when every seam
@@ -320,8 +478,7 @@ export function nativeCompatibility(source: string): ReturnType<typeof anchorCou
   const result = anchorCounts(source);
   // A retired UI surface need not be patched. An existing but unrecognized
   // surface is still a mismatch; never relax the native turn or picker route.
-  const end = result.adapter ? source.indexOf(END) + END.length : 0;
-  const body = source.slice(end);
+  const body = withoutRuntime(source);
   const retired = new Set<string>();
   if (!body.includes("getAvailableModelsReactiveWithStatus") && !body.includes("_setUseOpenAIKey") && !body.includes(LEGACY_PICKER_MARK)) retired.add("provider_legacy");
   if (!body.includes("getHardcodedLongContextOnlyModelNames") && !body.includes(SETTINGS_PICKER_MARK)) retired.add("provider_settings");
@@ -344,6 +501,7 @@ export function patchSource(
   source: string,
   renderer: string,
   config: { url: string; token: string },
+  edits?: PatchEdit[],
 ): string {
   if (source.includes(START)) throw new Error("Antigravity compatibility is already installed.");
   const marker = source.indexOf(PROMISE_CLIENT);
@@ -353,10 +511,16 @@ export function patchSource(
   if (candidates.length !== 1) throw new Error("Cursor gRPC client factory is ambiguous.");
 
   const match = candidates[0];
-  const [, name, service, transport, factory] = match;
-  const replacement = `function ${name}(${service},${transport}){const __agClient=${factory}(${service},${transport});return globalThis.__antigravityBridge?globalThis.__antigravityBridge.wrapClient(__agClient,${service}):__agClient}`;
+  const { name, service, transport, factory } = match;
+  const args = service + "," + transport;
+  const factoryHead = "function " + name + "(" + args + "){";
+  const wrapClient = "return globalThis.__antigravityBridge?globalThis.__antigravityBridge.wrapClient(__agClient," + service + "):__agClient}";
+  const replacement = factory
+    ? factoryHead + "const __agClient=" + factory + "(" + args + ");" + wrapClient
+    : factoryHead + "/* ANTIGRAVITY_CLIENT_FACTORY */const __agClient=(()=>{" +
+      match.full.slice(factoryHead.length, -1) + "})();" + wrapClient;
 
-  const strategies = [...source.matchAll(STRATEGY)];
+  const strategies = strategyMatches(source);
   if (strategies.length > 1) throw new Error("Cursor turn execution strategy is ambiguous.");
   const nativeTypes = strategies.length ? [...NATIVE_TYPES, "AgentServerMessage"] : [...NATIVE_TYPES];
   const types = nativeTypeBindings(source);
@@ -371,19 +535,26 @@ export function patchSource(
     return `case ${JSON.stringify(type)}:return ${found[0]};`;
   });
 
-  if (countOccurrences(source, MODEL_GETTER) !== 1) throw new Error("Cursor model catalogue getter is missing or ambiguous.");
+  const getters = modelGetterMatches(source);
+  if (getters.length !== 1 || getters[0].patched) throw new Error("Cursor model catalogue getter is missing or ambiguous.");
   if (!renderer.includes("__ANTIGRAVITY_BRIDGE_CONFIG__")) throw new Error("Renderer configuration placeholder is missing.");
 
   const runtime = renderer.replace("__ANTIGRAVITY_BRIDGE_CONFIG__", JSON.stringify({ ...config, preferredModelKeys })) +
     `\nglobalThis.__antigravityBridge.nativeType=function(name){switch(name){${typeCases.join("")}default:throw new Error("Unsupported native type")}};`;
 
-  let body = (
-    source.slice(0, match.index) + replacement + source.slice((match.index ?? 0) + match[0].length)
-  ).replace(MODEL_GETTER, BRIDGE_GETTER);
+  let body = source.slice(0, match.index) + recordEdit(edits, match.full, replacement) + source.slice(match.index + match.full.length);
+  const getter = getters[0].full;
+  const wrappedGetter = getter === MODEL_GETTER ? BRIDGE_GETTER :
+    GETTER_HEAD + GETTER_MARK + "const __agBase=(()=>{" + getter.slice(GETTER_HEAD.length, -1) +
+    "})();return globalThis.__antigravityBridge?globalThis.__antigravityBridge.mergeModels(this,__agBase):__agBase}";
+  body = body.replace(getter, () => recordEdit(edits, getter, wrappedGetter));
 
   if (strategies.length === 1) {
-    body = body.replace(STRATEGY, (_whole, strategy: string) =>
-      `this._executionStrategy=${STRATEGY_MARK}(globalThis.__antigravityBridge?.wrapExecutionStrategy?.(${strategy})??(${strategy})),`);
+    const { full, expression, chained } = strategies[0];
+    const wrap = chained
+      ? "(__agStrategy=>globalThis.__antigravityBridge?.wrapExecutionStrategy?.(__agStrategy)??__agStrategy)(" + expression + ")"
+      : "(globalThis.__antigravityBridge?.wrapExecutionStrategy?.(" + expression + ")??(" + expression + "))";
+    body = body.replace(full, () => recordEdit(edits, full, "this._executionStrategy=" + STRATEGY_MARK + wrap + ","));
   }
   const assignments = [...body.matchAll(new RegExp(AGENT_HOST_ASSIGN.source, "g"))];
   if (assignments.length > 1) throw new Error("Cursor Agent Host switch is ambiguous.");
@@ -394,34 +565,34 @@ export function patchSource(
     const a = availability[0];
     if (a.patched) throw new Error("Cursor model availability is already patched.");
     const seam = "if(" + a.list + ".length>0&&" + a.list + ".every(" + a.item + "=>globalThis.__antigravityBridge?.registeredModel?.(" + a.item + "," + a.blocked + ")))return " + a.stored + ";";
-    body = body.slice(0, a.insert) + seam + body.slice(a.insert);
+    body = body.slice(0, a.insert) + recordEdit(edits, "", seam) + body.slice(a.insert);
   }
 
   const glassLists = glassListMatches(body);
   if (glassLists.length > 1) throw new Error("Cursor Glass extension allowlist is ambiguous.");
   if (glassLists.length === 1) {
     const at = glassLists[0];
-    body = body.slice(0, at) + GLASS_SEAM_TEXT + body.slice(at);
+    body = body.slice(0, at) + recordEdit(edits, "", GLASS_SEAM_TEXT) + body.slice(at);
   }
 
   for (const [id, pattern] of [["provider picker", PICKER_LIST], ["legacy picker", LEGACY_PICKER], ["settings picker", SETTINGS_PICKER], ["picker props", PICKER_PROPS]] as const) {
     const matches = [...body.matchAll(pattern)];
     if (matches.length > 1) throw new Error("Ambiguous Cursor " + id + " seam.");
   }
-  body = body.replace(PICKER_LIST, (_all, head: string, variable: string, tail: string) =>
-    head + PICKER_LIST_MARK + variable + "=globalThis.__antigravityBridge?.filterVisibleModels?.(" + variable + ")??" + variable + ";" + tail);
-  body = body.replace(LEGACY_PICKER, (_all, head: string, variable: string, _return: string, tail: string) =>
-    head + LEGACY_PICKER_MARK + "return globalThis.__antigravityBridge?.filterVisibleModels?.(" + variable + ")??" + variable + tail);
-  body = body.replace(SETTINGS_PICKER, (_all, expression: string) =>
-    "return " + SETTINGS_PICKER_MARK + "(function(__agModels){return globalThis.__antigravityBridge?.filterVisibleModels?.(__agModels)??__agModels})(" + expression + ")");
-  body = body.replace(PICKER_PROPS, (_all, head: string, models: string, ids: string) =>
-    head + PICKER_PROPS_MARK + "(function(__agIds){return globalThis.__antigravityBridge?.preferredVisibleIds?.(__agIds," + models + "())??__agIds})(" + ids + ")");
+  body = body.replace(PICKER_LIST, (whole, head: string, variable: string, tail: string) => recordEdit(edits, whole,
+    head + PICKER_LIST_MARK + variable + "=globalThis.__antigravityBridge?.filterVisibleModels?.(" + variable + ")??" + variable + ";" + tail));
+  body = body.replace(LEGACY_PICKER, (whole, head: string, variable: string, _return: string, tail: string) => recordEdit(edits, whole,
+    head + LEGACY_PICKER_MARK + "return globalThis.__antigravityBridge?.filterVisibleModels?.(" + variable + ")??" + variable + tail));
+  body = body.replace(SETTINGS_PICKER, (whole, expression: string) => recordEdit(edits, whole,
+    "return " + SETTINGS_PICKER_MARK + "(function(__agModels){return globalThis.__antigravityBridge?.filterVisibleModels?.(__agModels)??__agModels})(" + expression + ")"));
+  body = body.replace(PICKER_PROPS, (whole, head: string, models: string, ids: string) => recordEdit(edits, whole,
+    head + PICKER_PROPS_MARK + "(function(__agIds){return globalThis.__antigravityBridge?.preferredVisibleIds?.(__agIds," + models + "())??__agIds})(" + ids + ")"));
   // Older Cursor releases embed the picker in both Workbench files.
   if (body.includes('"data-testid":"model-picker-badge"') &&
     canPatchPicker(pickerCompatibility(body).anchors)) {
-    body = patchPicker(body);
+    body = patchPicker(body, edits);
   }
-  body = patchExecutionLocality(body);
+  body = patchExecutionLocality(body, edits);
   return START + "\n" + runtime + "\n" + END + "\n" + body;
 }
 
@@ -468,7 +639,7 @@ export class CursorCompatibility {
   async inspectTargets(): Promise<InspectedTarget[]> {
     return Promise.all(this.targets.map(async target => {
       const source = await fs.readFile(target.path, "utf8");
-      return { ...target, source, ...this.analyze(target, source) };
+      return { ...target, source, hash: digest(source), ...this.analyze(target, source) };
     }));
   }
 
@@ -476,21 +647,59 @@ export class CursorCompatibility {
     return (await this.inspectTargets()).map(({ kind, file, adapter, ok, anchors }) => ({ kind, file, adapter, ok, anchors }));
   }
 
-  // Only patched Workbenches need classification before the elevated helper
-  // runs. It validates every full original and generated anchor before writing.
-  async hasWorkbenchRuntime(): Promise<boolean> {
-    const start = Buffer.from(START);
-    for (const target of this.targets) {
-      if (target.kind !== "desktop" && target.kind !== "glass") continue;
-      const file = await fs.open(target.path, "r");
-      try {
-        const { buffer } = await file.read(Buffer.alloc(start.length), 0, start.length, 0);
-        if (buffer.equals(start)) return true;
-      } finally {
-        await file.close();
-      }
+  private async readJournal(): Promise<Journal | undefined> {
+    try {
+      const journal = JSON.parse(await fs.readFile(path.join(this.storagePath, "compatibility.json"), "utf8")) as Journal;
+      if (!samePath(journal.appRoot, this.appRoot)) throw new Error("The compatibility backup belongs to a different Cursor installation.");
+      return journal;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
-    return false;
+  }
+
+  async inspect(known?: InspectedTarget[]): Promise<CompatibilitySnapshot> {
+    const [targets, productBytes, journal] = await Promise.all([
+      known ?? this.inspectTargets(), fs.readFile(this.productPath), this.readJournal(),
+    ]);
+    const product = JSON.parse(productBytes.toString("utf8")) as Product;
+    const conflicts = targets.flatMap(target => target.anchors.filter(anchor => !anchor.ok)
+      .map(anchor => target.file + " / " + anchor.id + "=" + (anchor.count + anchor.patched)));
+    if (!targets.some(t => t.kind === "desktop")) conflicts.push("workbench.desktop.main.js / missing");
+    const marked = targets.filter(t => t.adapter || hasBridgeMarkers(t.source));
+    const externallyChanged = targets.filter(target => {
+      const previous = journal?.targets.find(item => samePath(item.file, target.path));
+      if (previous && previous.patchedHash === target.hash && target.adapter) return false;
+      const expected = recordedChecksum(product.checksums?.[target.key]);
+      const chained = (target.kind === "desktop" || target.kind === "glass") && !target.adapter &&
+        !target.source.includes(MODEL_GETTER) && target.anchors.some(a => a.id === "model_getter" && a.count === 1);
+      const foreignRuntime = !target.adapter && /\/\* [A-Z][A-Z0-9_]*_RUNTIME_START\b/.test(target.source.slice(0, 65_536));
+      return chained || foreignRuntime || (expected !== undefined && expected !== checksum(target.hash)) ||
+        (journal?.state === "restored" && previous && target.hash !== previous.originalHash && !expected);
+    });
+    const tracked = journal && ["installed", "prepared", "install_failed"].includes(journal.state);
+    const changed = tracked ? journal.targets.filter(previous => !targets.some(t => {
+      const expected = recordedChecksum(product.checksums?.[t.key]);
+      return samePath(t.path, previous.file) && t.hash === previous.patchedHash &&
+        (!expected || expected === checksum(t.hash));
+    })) : [];
+    const extraMarkers = tracked && marked.some(t => !journal.targets.some(previous => samePath(t.path, previous.file)));
+    let state: CompatibilityState;
+    if (tracked && changed.length && !extraMarkers && (!conflicts.length || marked.length)) {
+      const workbenches = targets.filter(t => t.kind === "desktop" || t.kind === "glass");
+      const hostUpdated = !marked.length && !externallyChanged.length &&
+        workbenches.every(t => recordedChecksum(product.checksums?.[t.key]) === checksum(t.hash));
+      state = { status: "overwritten_or_partial", reason: hostUpdated ? "host_updated" : "external_overwritten",
+        externalModified: !hostUpdated, files: changed.map(t => path.basename(t.file)), conflicts };
+    } else if (conflicts.length || extraMarkers || (marked.length && !tracked)) {
+      if (extraMarkers || (marked.length && !tracked)) conflicts.push("Antigravity markers without matching recovery record");
+      state = { status: "incompatible", externalModified: externallyChanged.length > 0, files: externallyChanged.map(t => t.file), conflicts };
+    } else if (marked.length) {
+      state = { status: "enabled", externalModified: journal?.mode === "coexisting", files: [], conflicts };
+    } else {
+      state = { status: externallyChanged.length ? "coexisting_ready" : "clean",
+        externalModified: externallyChanged.length > 0, files: externallyChanged.map(t => t.file), conflicts };
+    }
+    return { targets, productBytes, product, journal, state };
   }
 
   targetFiles(): string[] {
@@ -509,7 +718,7 @@ export class CursorCompatibility {
         agentExecUpgradeNeeded = result.ok && result.anchors.some(anchor => anchor.patched === 0);
         continue;
       }
-      if (source.startsWith(START)) installed.push({ kind: target.kind, revision: rendererRevision(source) });
+      if (source.includes(START)) installed.push({ kind: target.kind, revision: rendererRevision(source) });
     }
     return {
       expected, installed,
@@ -527,15 +736,30 @@ export class CursorCompatibility {
     return false;
   }
 
-  async plan(config: { url: string; token: string }, inspected?: InspectedTarget[]): Promise<CompatibilityPlan> {
+  async planForEnable(config: { url: string; token: string }, snapshot?: CompatibilitySnapshot): Promise<CompatibilityPlan> {
+    snapshot ??= await this.inspect();
+    if (snapshot.state.status === "overwritten_or_partial") {
+      await this.restore(true);
+      snapshot = await this.inspect();
+    }
+    return this.plan(config, snapshot);
+  }
+
+  async plan(config: { url: string; token: string }, inspected?: InspectedTarget[] | CompatibilitySnapshot): Promise<CompatibilityPlan> {
     if (!this.targets.some(target => target.kind === "desktop")) throw new Error("Cursor desktop Workbench is missing.");
-    if (inspected && (inspected.length !== this.targets.length ||
-      inspected.some((target, index) => target.path !== this.targets[index].path))) {
+    const snapshot = !inspected || Array.isArray(inspected) ? await this.inspect(inspected) : inspected;
+    if (snapshot.targets.length !== this.targets.length ||
+      snapshot.targets.some((target, index) => target.path !== this.targets[index].path)) {
       throw new Error("Compatibility snapshot does not match this Cursor installation.");
+    }
+    if (!["clean", "coexisting_ready"].includes(snapshot.state.status)) {
+      const affected = snapshot.targets.find(target => !target.ok || target.adapter || hasBridgeMarkers(target.source))?.file;
+      const location = affected || snapshot.state.conflicts[0]?.split(" / ")[0] || "Cursor";
+      throw new Error(location + ": incompatible native seams: " + (snapshot.state.conflicts.join(", ") || snapshot.state.status));
     }
     const renderer = await fs.readFile(this.rendererPath, "utf8");
     const targets: CompatibilityTargetPlan[] = [];
-    for (const { source, adapter, ok, anchors, ...target } of inspected ?? await this.inspectTargets()) {
+    for (const { source, adapter, ok, anchors, hash, ...target } of snapshot.targets) {
       const before = { adapter, ok, anchors };
       if (!before.ok || before.adapter) {
         throw new Error(target.file + ": incompatible native seams: " + before.anchors.filter(a => !a.ok).map(a => a.id + "=" + (a.count + a.patched)).join(", "));
@@ -543,8 +767,14 @@ export class CursorCompatibility {
       // Hosts with a different picker layout still use the native model and
       // badge fields. Only patch this optional shared bundle on an exact match.
       if (target.kind === "picker-ui" && !canPatchPicker(anchors)) continue;
-      const patched = target.kind === "picker-ui" ? patchPicker(source) :
-        target.kind === "agent-host" ? patchAgentExec(source) : patchSource(source, renderer, config);
+      const edits: PatchEdit[] = [];
+      const patched = target.kind === "picker-ui" ? patchPicker(source, edits) :
+        target.kind === "agent-host" ? patchAgentExec(source, edits) : patchSource(source, renderer, config, edits);
+      const runtime = runtimeBlock(patched);
+      if (applyInverse(withoutRuntime(patched, runtime), edits) !== source) {
+        throw new Error(target.file + ": generated adapter could not be safely removed.");
+      }
+      if (snapshot.state.externalModified) await checkSyntax(patched, target.path, this.appRoot);
       const after = this.analyze(target, patched);
       if (!after.ok || !after.adapter || after.anchors.some(a => target.kind === "agent-host"
         ? a.patched !== 1
@@ -555,24 +785,21 @@ export class CursorCompatibility {
         ...target,
         source,
         patched,
-        originalHash: digest(source),
+        originalHash: hash,
         patchedHash: digest(patched),
+        edits,
+        ...(runtime ? { runtimeHash: digest(patched.slice(runtime.start, runtime.end)) } : {}),
       });
     }
 
-    const productBytes = await fs.readFile(this.productPath);
-    const product = JSON.parse(productBytes.toString("utf8")) as {
-      checksums?: Record<string, string>;
-    };
+    const { productBytes } = snapshot;
+    const product: Product = { ...snapshot.product, checksums: snapshot.product.checksums && { ...snapshot.product.checksums } };
     let patchedProduct = productBytes;
     if (product.checksums) {
       let checksumChanged = false;
       for (const target of targets) {
         if (!Object.hasOwn(product.checksums, target.key)) continue;
-        product.checksums[target.key] = createHash("sha256")
-          .update(target.patched)
-          .digest("base64")
-          .replace(/=+$/, "");
+        product.checksums[target.key] = checksum(target.patchedHash);
         checksumChanged = true;
       }
       if (checksumChanged) {
@@ -589,6 +816,7 @@ export class CursorCompatibility {
       patchedProduct,
       productHash: digest(productBytes),
       patchedProductHash: digest(patchedProduct),
+      mode: snapshot.state.externalModified ? "coexisting" : "clean",
     };
   }
 
@@ -613,7 +841,7 @@ export class CursorCompatibility {
     await writeBackup(path.join(backup, "product.original.json"), plan.productBytes, plan.productHash);
 
     const journal = {
-      schema: 1,
+      schema: 2,
       appRoot: this.appRoot,
       backup,
       targets: plan.targets.map((target) => ({
@@ -621,10 +849,13 @@ export class CursorCompatibility {
         backupFile: target.backup,
         originalHash: target.originalHash,
         patchedHash: target.patchedHash,
+        edits: target.edits,
+        runtimeHash: target.runtimeHash,
       })),
       productHash: plan.productHash,
       patchedProductHash: plan.patchedProductHash,
       state: "prepared",
+      mode: plan.mode,
     };
     await fs.mkdir(this.storagePath, { recursive: true });
     const journalPath = path.join(this.storagePath, "compatibility.json");
@@ -653,26 +884,14 @@ export class CursorCompatibility {
     }
   }
 
-  async restore(): Promise<boolean> {
+  async restore(forReenable = false): Promise<boolean> {
     const journalPath = path.join(this.storagePath, "compatibility.json");
-    let raw: string;
-    try { raw = await fs.readFile(journalPath, "utf8"); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT" && !(await this.hasInstalledMarkers())) return false;
-      throw error;
+    const journal = await this.readJournal();
+    if (!journal) {
+      if (await this.hasInstalledMarkers()) throw new Error("Bridge recovery record is missing (ENOENT).");
+      return false;
     }
-    const journal = JSON.parse(raw) as {
-      appRoot: string;
-      backup: string;
-      targets: Array<{ file: string; backupFile: string; originalHash: string; patchedHash: string }>;
-      productHash: string;
-      patchedProductHash: string;
-      state: string;
-    };
-    if (!samePath(journal.appRoot, this.appRoot)) {
-      throw new Error("The compatibility backup belongs to a different Cursor installation.");
-    }
-    const changed = await this.restoreFromJournal(journal);
+    const changed = await this.restoreFromJournal(journal, forReenable);
     if (journal.state !== "restored") {
       journal.state = "restored";
       await atomicWrite(journalPath, Buffer.from(JSON.stringify(journal, null, 2)));
@@ -680,16 +899,43 @@ export class CursorCompatibility {
     return changed;
   }
 
-  private async restoreFromJournal(journal: {
-    backup: string;
-    targets: Array<{ file: string; backupFile: string; originalHash: string; patchedHash: string }>;
-    productHash: string;
-    patchedProductHash: string;
-  }): Promise<boolean> {
+  private async unpatchSource(spec: CompatibilityTarget, target: JournalTarget, current: string, original: string): Promise<string> {
+    const runtime = runtimeBlock(current);
+    if (!runtime && (current.includes(START) || current.includes(END))) {
+      throw new Error(spec.file + ": Antigravity runtime markers are incomplete or ambiguous.");
+    }
+    const liveRuntime = runtime ? current.slice(runtime.start, runtime.end) : "";
+    let edits = target.edits;
+    if (edits) {
+      if (runtime && digest(liveRuntime) !== target.runtimeHash) {
+        throw new Error(spec.file + ": Cursor changed with the bridge still present. Antigravity runtime was changed.");
+      }
+    } else {
+      // Upgrade legacy journals only when replay proves the complete old patch.
+      edits = [];
+      const replay = spec.kind === "agent-host" ? patchAgentExec(original, edits) :
+        spec.kind === "picker-ui" ? patchPicker(original, edits) :
+          liveRuntime + withoutRuntime(patchSource(original, "__ANTIGRAVITY_BRIDGE_CONFIG__", { url: "", token: "" }, edits));
+      if (digest(replay) !== target.patchedHash) {
+        throw new Error(spec.file + ": Cursor changed with the bridge still present. The old patch could not be verified.");
+      }
+    }
+    const result = applyInverse(withoutRuntime(current, runtime), edits);
+    await checkSyntax(result, spec.path, this.appRoot);
+    return result;
+  }
+
+  private async restoreFromJournal(journal: Journal, forReenable = false): Promise<boolean> {
     const changes: Array<{ file: string; before: string; bytes: Buffer }> = [];
-    const currentTargets: Array<{ key: string; patchedHash: string; originalHash: string; finalHash: string; restore: boolean }> = [];
-    // Preflight every affected file before writing any of them. A clean host
-    // update is not a conflict; an unknown file still containing our patch is.
+    const currentTargets: Array<{ key: string; patchedHash: string; originalHash: string; finalHash: string; restore: boolean; surgical?: boolean }> = [];
+    const plannedSources = new Map<string, string>();
+    // Preflight every target before changing any file.
+    for (const target of this.targets) {
+      if (journal.targets.some(item => samePath(item.file, target.path))) continue;
+      const source = await fs.readFile(target.path, "utf8");
+      if (hasBridgeMarkers(source)) throw new Error(target.file + ": Antigravity markers without matching recovery record.");
+      plannedSources.set(target.path, source);
+    }
     for (const target of journal.targets) {
       const spec = TARGET_SPECS.find(item => samePath(path.join(this.appRoot, item.relativePath), target.file));
       if (!spec || target.backupFile !== spec.backup) throw new Error("Unexpected recovery target.");
@@ -699,28 +945,46 @@ export class CursorCompatibility {
       });
       if (!current) continue; // Newer Cursor may drop an optional compatibility target.
       const currentHash = digest(current);
-      if (currentHash === target.originalHash || (currentHash !== target.patchedHash && !hasBridgeMarkers(current.toString("utf8")))) {
+      const currentSource = current.toString("utf8");
+      if (currentHash === target.originalHash || (currentHash !== target.patchedHash && !hasBridgeMarkers(currentSource))) {
         currentTargets.push({ key: spec.key, patchedHash: target.patchedHash, originalHash: target.originalHash, finalHash: currentHash, restore: false });
+        plannedSources.set(path.join(this.appRoot, spec.relativePath), currentSource);
         continue;
       }
-      if (currentHash !== target.patchedHash) throw new Error("Cursor Workbench changed with the bridge still present; refusing to overwrite unknown changes.");
       const original = await fs.readFile(path.join(journal.backup, target.backupFile));
       if (digest(original) !== target.originalHash) throw new Error("Original Workbench backup hash mismatch.");
-      changes.push({ file: target.file, before: currentHash, bytes: original });
-      currentTargets.push({ key: spec.key, patchedHash: target.patchedHash, originalHash: target.originalHash, finalHash: target.originalHash, restore: true });
+      const canonical = path.join(this.appRoot, spec.relativePath);
+      const surgical = currentHash !== target.patchedHash || journal.mode === "coexisting";
+      const bytes = surgical
+        ? Buffer.from(await this.unpatchSource({ ...spec, path: canonical }, target, currentSource, original.toString("utf8")))
+        : original;
+      changes.push({ file: target.file, before: currentHash, bytes });
+      plannedSources.set(canonical, bytes.toString("utf8"));
+      currentTargets.push({ key: spec.key, patchedHash: target.patchedHash, originalHash: target.originalHash, finalHash: digest(bytes), restore: true, surgical });
+    }
+    if (forReenable) {
+      for (const target of this.targets) {
+        const source = plannedSources.get(target.path);
+        if (!source) throw new Error(target.file + ": missing during compatibility recovery.");
+        const result = this.analyze(target, source);
+        if (!result.ok || result.adapter) {
+          throw new Error(target.file + ": incompatible native seams: " + result.anchors.filter(a => !a.ok).map(a => a.id).join(", "));
+        }
+        await checkSyntax(source, target.path, this.appRoot);
+      }
     }
 
     const currentProduct = await fs.readFile(this.productPath);
     const currentProductHash = digest(currentProduct);
-    if (currentProductHash !== journal.productHash) {
-      const product = JSON.parse(currentProduct.toString("utf8")) as { checksums?: Record<string, string> };
-      const encodeHash = (hash: string) => Buffer.from(hash, "hex").toString("base64").replace(/=+$/, "");
-      const affected = currentTargets.filter(t => t.restore || product.checksums?.[t.key] === encodeHash(t.patchedHash));
+    if (currentProductHash !== journal.productHash || currentTargets.some(t => t.surgical)) {
+      const product = JSON.parse(currentProduct.toString("utf8")) as Product;
+      const affected = currentTargets.filter(t => t.restore || recordedChecksum(product.checksums?.[t.key]) === checksum(t.patchedHash));
       if (affected.length) {
         const original = await fs.readFile(path.join(journal.backup, "product.original.json"));
         if (digest(original) !== journal.productHash) throw new Error("Original product.json backup hash mismatch.");
         const originalProduct = JSON.parse(original.toString("utf8")) as { checksums?: Record<string, string> };
-        if (currentProductHash === journal.patchedProductHash && currentTargets.length === journal.targets.length && currentTargets.every(t => t.finalHash === t.originalHash)) {
+        if (!currentTargets.some(t => t.surgical) && currentProductHash === journal.patchedProductHash &&
+            currentTargets.length === journal.targets.length && currentTargets.every(t => t.finalHash === t.originalHash)) {
           changes.push({ file: this.productPath, before: currentProductHash, bytes: original });
         } else {
           let changed = false;
@@ -729,12 +993,16 @@ export class CursorCompatibility {
             if (!checksums || !Object.hasOwn(checksums, t.key)) continue;
             const current = checksums[t.key];
             const previous = originalProduct.checksums?.[t.key];
-            const patched = encodeHash(t.patchedHash);
-            if (t.restore && current !== patched && current !== previous) throw new Error("Cursor checksum changed for a Workbench that still contains the bridge.");
-            if (current !== patched) continue;
-            if (t.finalHash !== t.originalHash) throw new Error("Changed Workbench still has the old bridge checksum. Complete the Cursor update or repair first.");
-            if (previous === undefined) delete checksums[t.key];
-            else checksums[t.key] = previous;
+            const isPatchedChecksum = recordedChecksum(current) === checksum(t.patchedHash);
+            if (t.surgical || (forReenable && isPatchedChecksum && t.finalHash !== t.originalHash)) {
+              checksums[t.key] = checksum(t.finalHash);
+            } else {
+              if (t.restore && !isPatchedChecksum && current !== previous) throw new Error("Cursor checksum changed for a Workbench that still contains the bridge.");
+              if (!isPatchedChecksum) continue;
+              if (t.finalHash !== t.originalHash) throw new Error("Changed Workbench still has the old bridge checksum. Complete the Cursor update or repair first.");
+              if (previous === undefined) delete checksums[t.key];
+              else checksums[t.key] = previous;
+            }
             changed = true;
           }
           if (changed) changes.push({ file: this.productPath, before: currentProductHash, bytes: Buffer.from(JSON.stringify(product, null, "\t")) });

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { CursorConversationMessage, CursorConversationSnapshot } from "./CursorConversationReader.js";
+import { visibleMessageText } from "./ContextSnapshot.ts";
 
 export interface NativeHistory {
   source: "native-turns";
@@ -54,13 +55,13 @@ export function nativeSnapshot(composerId: string, history: NativeHistory): Curs
 }
 
 // Only a digest and count are stored; the conversation text is not duplicated on disk.
-export function nativeHistoryFingerprint(messages: Pick<CursorConversationMessage,"role"|"text">[], turnCount: number): string {
+export function nativeHistoryFingerprint(messages: HistoryMessage[], turnCount: number): string {
   return createHash("sha256").update(JSON.stringify({
-    turnCount, entries: messages.slice(-WINDOW_TURNS * 2).map(({role,text}) => [role, text.slice(0,6000)]),
+    turnCount, entries: messages.slice(-WINDOW_TURNS * 2).map(message => [message.role, visibleMessageText(message).slice(0,6000)]),
   })).digest("hex");
 }
 
-type HistoryMessage = Pick<CursorConversationMessage, "role" | "text">;
+type HistoryMessage = Pick<CursorConversationMessage, "role" | "text"> & { imageCount?: number };
 
 export function nativeHistoryCursor(history: NativeHistory, completed: HistoryMessage[]) {
   const totalTurns = history.totalTurns + completed.length / 2;

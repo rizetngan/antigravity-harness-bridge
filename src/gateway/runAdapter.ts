@@ -1,7 +1,43 @@
 import { randomUUID } from "node:crypto";
-import type { SessionUpdate } from "@agentclientprotocol/sdk";
+import type { ContentBlock, SessionUpdate } from "@agentclientprotocol/sdk";
 
 type JsonRecord = Record<string, any>;
+const IMAGE_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_IMAGE_BASE64_LENGTH = 16 * 1024 * 1024;
+const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+export type PromptImage = Extract<ContentBlock, { type: "image" }>;
+export const IMAGE_ONLY_PROMPT = "The user attached images without additional text. Inspect the images and respond.";
+
+export function validatePromptImages(input: unknown): PromptImage[] {
+  if (input === undefined) return [];
+  if (!Array.isArray(input)) throw new Error("图片附件格式无效。");
+  if (input.length > 10) throw new Error("每条消息最多可发送 10 张图片。");
+  let total = 0;
+  return input.map(image => {
+    if (!isRecord(image) || !IMAGE_MIME_TYPES.has(image.mimeType)) {
+      throw new Error("图片附件仅支持 PNG、JPEG、WebP 和 GIF。");
+    }
+    const { data, mimeType } = image;
+    if (typeof data !== "string" || !data.length) throw new Error("图片附件的 Base64 数据无效。");
+    total += data.length;
+    if (total > MAX_IMAGE_BASE64_LENGTH) throw new Error("图片附件编码后合计超过 16 MB，请压缩或减少图片。");
+    const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
+    const end = data.length - padding;
+    if (data.length % 4 || /[^A-Za-z0-9+/]/.test(data.slice(0, end)) ||
+        (padding && (BASE64_ALPHABET.indexOf(data[end - 1]) & (padding === 2 ? 15 : 3)))) {
+      throw new Error("图片附件的 Base64 数据无效。");
+    }
+    if (data.length / 4 * 3 - padding > MAX_IMAGE_BYTES) throw new Error("单张图片不能超过 10 MB，请压缩后重试。");
+    return { type: "image", data, mimeType };
+  });
+}
+
+export function buildPromptBlocks(promptText: string, images: PromptImage[]): ContentBlock[] {
+  const text = promptText.trim() || (images.length ? IMAGE_ONLY_PROMPT : "");
+  return [...(text ? [{ type: "text" as const, text }] : []), ...images];
+}
 
 export interface CursorCheckpointData {
   userMessage: JsonRecord;
@@ -70,18 +106,21 @@ export function getCustomSystemPrompt(runRequest: JsonRecord): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-export function withoutCurrentUserMessage<T extends { role: string; text: string }>(
+export function withoutCurrentUserMessage<T extends { role: string; text: string; imageCount?: number }>(
   messages: T[],
   currentText: string,
+  imageCount = 0,
 ): T[] {
-  if (!currentText) return messages;
+  if (!currentText && !imageCount) return messages;
   const copy = [...messages];
   for (let index = copy.length - 1; index >= 0; index -= 1) {
     const item = copy[index];
-    if (item.role === "user" && normalize(item.text) === normalize(currentText)) {
+    if (item.role !== "user") continue;
+    if (normalize(item.text) === normalize(currentText) && (currentText || item.imageCount === imageCount)) {
       copy.splice(index, 1);
       break;
     }
+    if (!currentText) break;
   }
   return copy;
 }

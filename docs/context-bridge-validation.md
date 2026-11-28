@@ -1,5 +1,7 @@
 # Cursor Context Bridge — macOS Validation
 
+Historical snapshot: 2026-11-26. Image payload transfer listed as remaining work below was implemented in V1.4.0; see [V1.4.0 validation](validation/v1.4.0.md).
+
 Date: 2026-11-26
 
 ## Read-only storage model
@@ -45,9 +47,12 @@ One system blob was intentionally excluded. Hidden reasoning blocks were also ex
 - Sensitive argument/content omission.
 - Missing message/blob handling.
 
+## Since this snapshot
+
+- Image payload transfer through ACP for models that advertise image input was completed in V1.4.0.
+
 ## Remaining work
 
-- Transfer image payloads through ACP when the target model supports them.
 - Maintain an incremental sync cursor across Cursor-native and ACP turns.
 - Verify that ACP-generated native checkpoints are readable by the next Cursor-native turn.
 - Revalidate the storage format after Cursor upgrades.

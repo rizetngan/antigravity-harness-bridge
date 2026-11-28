@@ -1,8 +1,9 @@
 # Project identity
 
-- **Product:** Antigravity Agent Bridge
+- **Project:** Antigravity Agent Bridge
 - **Repository:** rizetngan/antigravity-harness-bridge
-- **First shipped host adapter:** Antigravity for Cursor
-- **Current adapter version:** 1.1.2
+- **First production host adapter:** Antigravity for Cursor
+- **Current adapter version:** 1.4.0
+- **Upstream:** Google Antigravity CLI / Agent Client Protocol (ACP)
 
-The repository describes the multi-harness project. The existing VSIX remains Cursor-specific and retains its current package identity so installed copies are not orphaned by a branding-only change.
+The repository describes the multi-harness bridge project. The shipped VSIX remains a Cursor-specific native adapter and keeps its established package identity so existing installations and update paths remain intact.

@@ -55,6 +55,7 @@ export interface AntigravityCatalogue {
   modelFamilies: AntigravityModelFamily[];
   modeOptions: string[];
   defaultMode?: string;
+  supportsPromptImages?: boolean;
 }
 
 export interface AntigravityAcpOptions {
@@ -117,7 +118,7 @@ export class AntigravityAcpProcess {
     try {
       this.initialized = await connection.agent.request("initialize", {
         protocolVersion: PROTOCOL_VERSION,
-        clientInfo: { name: "antigravity-cursor", version: "1.3.0" },
+        clientInfo: { name: "antigravity-cursor", version: "1.4.0" },
         clientCapabilities: this.options.clientCapabilities ?? {
           fs: { readTextFile: true, writeTextFile: true },
           terminal: true,
@@ -183,6 +184,7 @@ export class AntigravityAcpProcess {
         modelFamilies,
         modeOptions: (mode?.options ?? []).map((option) => option.value),
         defaultMode: mode?.currentValue,
+        supportsPromptImages: this.initialized?.agentCapabilities?.promptCapabilities?.image === true,
       };
     } finally {
       await this.closeSession(session.sessionId).catch(() => undefined);

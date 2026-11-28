@@ -10,16 +10,17 @@
 
 ## Phase 0 — 稳定当前 Cursor Adapter
 
-**已完成：V1.2.0**
+**已完成：V1.4.0**
 
-- Antigravity 官方 ACP 连接。
-- Cursor 原生模型选择器和 Agent 执行链路。
-- 对话上下文与 Session 映射。
-- 原生管理面板、服务生命周期和多窗口共享 Gateway。
-- Workbench 版本校验、备份、哈希验证和恢复。
-- 双平台各 45 项自动化测试、服务切换及 Hydrogen Low 原生聊天通过。
+- Google 官方 Antigravity CLI / ACP 作为唯一模型与 Agent 上游。
+- Cursor 原生模型选择器、Thinking 参数、模型来源徽章与严格模型 ID 路由。
+- Cursor 原生 Agent 工具执行：当前编辑器上下文、原生 Diff、终端审批、IDE 与 Agents / Glass。
+- Cursor 图片附件透传到 ACP 原生 image content block，支持图文混合和纯图片消息。
+- 原生管理面板、服务生命周期、多窗口共享 Gateway，以及启用 / 恢复后一键重启。
+- Workbench 兼容检查、备份、哈希验证、第三方共存识别与恢复。
+- 107 项自动化测试、TypeScript、构建与 V1.4.0 VSIX 打包通过；ACP 图片 live probe 通过。
 
-**验收基线：** Cursor 3.28.7 / macOS Apple Silicon；日常 Cursor 安装不参与开发测试。
+**验收基线：** Windows x64 Cursor 3.32.4 的 IDE 与 Agents / Glass 原生工具链已有完整实机记录；macOS Apple Silicon 保留既有原生模型、对话与恢复基线。V1.4.0 手动验收由项目负责人确认完成，细节见 [V1.4.0 验收记录](validation/v1.4.0.md)。
 
 ## Phase 1 — 抽离 Bridge Core
 
@@ -103,14 +104,14 @@
 
 只有出现多个稳定适配器后，再考虑拆成 npm packages 或 workspace monorepo。
 
-## Phase 5 — 跨平台与远程接入
+## Phase 5 — 扩展平台与远程接入
 
-目标：在 macOS 稳定后扩展 Windows / Linux，并评估远程 Agent Runtime。
+目标：在 Windows 与 macOS 既有支持基础上，扩展到尚未实机验证的平台，并评估远程 Agent Runtime。
 
 前置条件：
 
 - 进程管理、权限、路径、恢复机制已经平台化。
-- 上游 ACP 行为在目标系统验证通过。
+- 上游 ACP 行为在每个新增目标系统验证通过。
 - 远程传输具备身份验证、权限边界和断线恢复。
 - 不把本地 loopback token 或账号凭据暴露给远程客户端。
 

@@ -1,27 +1,23 @@
-# Architecture diagrams
+# 图片与截图说明
 
-These diagrams are hand-authored SVG source files and compressed JPEG previews so labels, layout, and connectors remain crisp and maintainable.
+本目录包含项目架构图、流程图和真实产品界面截图。截图均标注实际验收版本，不把历史截图伪装成当前版本截图。
 
-- current-cursor-flow.svg — implementation that exists in V1.1.2.
-- target-harness-architecture.svg — intended multi-harness architecture.
-- client-connection-modes.svg — when to connect directly through ACP vs use a host adapter.
-- roadmap.svg — staged evolution plan.
+## 架构图
 
-The target diagrams describe planned architecture, not shipped functionality.
+- current-cursor-flow.svg / current-cursor-flow.jpg — Cursor 原生适配器的当前实现结构。
+- target-harness-architecture.svg / target-harness-architecture.jpg — 多 Harness 目标架构，属于路线图，不代表已交付能力。
+- client-connection-modes.svg / client-connection-modes.jpg — ACP 直连与宿主原生适配器的选择方式。
+- roadmap.svg / roadmap.jpg — 项目阶段路线。
 
+## 真实界面截图
 
-## V1.2.0 实机截图 / Live screenshots
-
-The following screenshots were captured from the actual Cursor 3.28.7 UI running the released V1.2.0 adapter, with Antigravity CLI 1.5.18. They are unmodified window captures or viewport crops of the test workspace. No simulated responses, account identifiers, tokens or personal conversations are included.
-
-| File | Source / content |
+| 文件 | 来源与说明 |
 | --- | --- |
-| `macos-native-picker.png` | macOS Apple Silicon, service running; native picker and Low thinking-depth menu. Visible portion of the scrollable model list. |
-| `macos-cursor-picker.png` | Same macOS window after explicit Stop Service; native Cursor catalogue restored. Existing conversation may still display its unavailable previous model until reselected. |
-| `macos-management.png` | Actual management panel showing connected service, 11 families and 27 variants at capture time. |
-| `macos-native-chat.png` | Original macOS live test conversation; assistant returned `HYDROGEN_LOW_MAC_UI_OK`. |
-| `windows-native-chat.png` | Original Windows x64 Cursor window; assistant returned `HYDROGEN_LOW_UI_OK`. |
+| windows-3324-native-continuity.png | Windows x64、Cursor 3.32.4 原生会话连续性实机画面，来自 V1.2.1 验收基线 |
+| windows-native-chat.png | Windows Cursor 原生聊天实机画面，展示 Antigravity 模型真实回复 |
+| macos-native-picker.png | macOS Apple Silicon 原生模型选择器实机画面，来自 V1.2.0 验收 |
+| macos-cursor-picker.png | 停止 Antigravity 服务后，Cursor 原生模型目录恢复的实机画面 |
+| macos-management.png | macOS 管理面板实机画面，捕获时显示账号连接与模型目录状态 |
+| macos-native-chat.png | macOS 原生聊天实机画面，展示 Gemini 4 Hydrogen Low 的真实回复 |
 
-Actual model availability and appearance may change with the account, Cursor version and theme. The management panel uses its current Chinese UI labels.
-
-- `windows-3324-native-continuity.png`: V1.2.1 candidate, Cursor 3.32.4 on Windows x64. Actual native conversation after stopping and restarting the service, with Hydrogen Low selected and an exact-token context follow-up. No mockup.
+这些截图用于证明已有原生 Cursor 工作流的实际形态。它们不是 V1.4.0 新增图片输入、模型徽章或重启体验的专属截图；V1.4.0 的具体功能和验收范围以 [V1.4.0 验收记录](../validation/v1.4.0.md) 为准。

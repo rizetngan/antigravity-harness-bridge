@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.4.0 — 2026-11-28
+
+- **Native multimodal image input**: Forward Cursor inline and `blobStore` image attachments through official ACP `image` content blocks. Supports mixed text+image and image-only turns, preserves native chat attachments, and checks model capability, format and size before sending.
+- **Native model picker polish**: Show clean model names with Cursor's native **Antigravity** source badge. Prioritize available Gemini 4 families in the order Neon → Carbon → Argon → Hydrogen while preserving Cursor models, Auto and the native default.
+- **Native Agent workflow continuity**: Keep the originating Cursor host context for supported file, search and terminal operations, including native Diff review and terminal approval.
+- **Faster enablement and one-click restart**: Avoid redundant Workbench scans and provide cross-platform **Restart Cursor** after both enablement and restore on Windows and macOS.
+- **Cursor compatibility improvements**: Generalize minified logger matching for Cursor 3.28.7 and 3.32.4 so passive `@anysphere/agent-host-exec` registration can follow the supported host structure.
+- **Release documentation**: Refresh bilingual product positioning, installation instructions, compatibility boundaries and the V1.4.0 validation record.
+
 ## 1.3.0 (Windows 3.32.4 live-verified candidate)
 
 - **Dual-channel model coexistence**: Sort Antigravity models first in the native picker while preserving Cursor models, `Auto`, and native default selection.

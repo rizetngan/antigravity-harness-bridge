@@ -33,7 +33,7 @@ async function main() {
     const token = (await fs.readFile(path.join(gateway.directory, "bridge-token"), "utf8")).trim();
     if (token.length < 40) throw new Error("The local bridge token is invalid.");
     const planStarted = performance.now();
-    const plan = await compatibility.plan({
+    const plan = await compatibility.planForEnable({
       url: "http://127.0.0.1:" + gateway.port,
       token,
     });

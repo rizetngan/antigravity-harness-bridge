@@ -176,9 +176,8 @@ test("reuses the enabling snapshot and installs and restores from a hash-verifie
 
     const compatibility = new CursorCompatibility(appRoot, storagePath, rendererPath, { syntheticFixture: true });
     const read = t.mock.method(fs, "readFile");
-    assert.equal(await compatibility.hasWorkbenchRuntime(), false);
-    assert.equal(read.mock.callCount(), 0);
-    const inspected = await compatibility.inspectTargets();
+    const inspected = await compatibility.inspect();
+    assert.equal(inspected.state.status, "clean");
     const plan = await compatibility.plan({
       url: "http://127.0.0.1:28743",
       token: "test-token",
@@ -190,7 +189,7 @@ test("reuses the enabling snapshot and installs and restores from a hash-verifie
     await assert.rejects(compatibility.install(plan), /changed after the compatibility check/);
     writeFileSync(desktopPath, source);
     await compatibility.install(plan);
-    assert.equal(await compatibility.hasWorkbenchRuntime(), true);
+    assert.equal((await compatibility.inspect()).state.status, "enabled");
     assert.equal(anchorCounts(readFileSync(desktopPath, "utf8")).adapter, true);
     assert.equal(anchorCounts(readFileSync(glassPath, "utf8")).adapter, true);
     assert.equal(readFileSync(signaturePath, "utf8"), "signature-before");

@@ -10,7 +10,7 @@
 2. 对非 ACP 客户端或需要原生模型选择器、对话接管、上下文映射的客户端：通过统一核心加宿主适配器接入。
 3. 把 Cursor 当前实现中的通用能力抽离，避免未来每增加一个客户端就复制一套 ACP 进程、模型目录和会话逻辑。
 
-## 2. Cursor 适配器与 V1.3.0 候选版
+## 2. Cursor 适配器与 V1.4.0 正式版
 
 ![当前 Cursor 适配器架构](images/current-cursor-flow.jpg)
 
@@ -119,14 +119,17 @@ Bridge Core 应统一以下事件：
 
 Antigravity 是上游 Agent 时，工具执行与权限流程优先由 Antigravity ACP 负责。宿主如果要向 Agent 提供 IDE 工具，可以在 ACP 支持范围内通过客户端 MCP 能力传入。
 
-V1.3.0 候选版对可委托的本地工具使用受限 ACP Agent（`--agent cursor-host-bridge` + 仅转发协议的 eager MCP）。MCP 调用绑定当次对话与已验证的工作区，在 Cursor `3.32.4`（`local_loop ON`）下通过可逆注册于 `@anysphere/agent-host-exec` 的被动 `AgentExecProvider` 向原生 `resourceAccessor` 提供真实执行器，由 Cursor 保留 `.cursorignore`、未保存缓冲区读取、原生终端审批（`Run / Skip`）和行内 Diff / `Undo / Keep`。宿主拒绝或取消后，本次调用立即结束且不绕过。Windows Cursor `3.32.4` IDE 与 Agents（Glass）窗口均已完成实机验收，详见[验收记录](validation/host-native-bridge-v1.3.0.md)。
+V1.4.0 延续 V1.3.0 建立的原生 Host Adapter 链路。对可委托的本地工具使用受限 ACP Agent（`--agent cursor-host-bridge` + 仅转发协议的 eager MCP）；MCP 调用绑定当次对话与已验证工作区，并通过可逆注册于 `@anysphere/agent-host-exec` 的被动 `AgentExecProvider` 交由发起对话的 Cursor 原生执行上下文处理。Cursor 保留 `.cursorignore`、未保存缓冲区读取、原生终端审批（`Run / Skip`）和行内 Diff / `Undo / Keep`。宿主拒绝或取消后，本次调用立即结束且不绕过。Windows Cursor `3.32.4` IDE 与 Agents（Glass）窗口的实机记录见[历史验收记录](validation/host-native-bridge-v1.3.0.md)。
+
+V1.4.0 新增图片附件透传：从 Cursor 当前消息的内联数据或 `blobStore` 读取图片，按 ACP 原生 image content block 发送；仅对明确声明图片输入能力的模型开放，并限制格式、数量和大小。模型目录、图片能力与 Thinking 参数均以 ACP 当前返回值为准。
 
 ## 7. Cursor 当前接入方式
 
 Cursor 的公共扩展 API 目前没有提供通用的原生第三方模型供应商注册入口。当前实现因此使用版本限定的 Workbench 兼容适配器：
 
-- 注入动态模型目录，在选择器展示层将 Antigravity 前置，并保留 Cursor 默认顺序、原生模型和 Auto
-- 按模型 ID 分流，Antigravity 请求使用 ACP，Cursor 模型和 Auto 使用宿主执行链
+- 注入动态模型目录，在选择器展示层显示 Antigravity 来源徽章、优先排列可用 Gemini 4 系列，并保留 Cursor 原生模型、Auto 与默认选择
+- 按模型 ID 分流，Antigravity 请求使用 ACP，Cursor 模型和 Auto 使用宿主原生执行链
+- 将 Cursor 当前消息的内联图片和 blobStore 附件转换为 ACP image content block，仅向声明支持图片输入的模型发送
 - 用可见历史摘要校验已同步的 Cursor 轮次，继续 ACP 会话时只导入新增轮次
 - 把 ACP 结果写回 Cursor 原生对话结构；
 - 备份、哈希校验和恢复原始 Workbench 文件。

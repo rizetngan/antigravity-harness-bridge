@@ -1,123 +1,135 @@
 <div align="center">
 
-<img src="docs/images/antigravity-logo.png" width="92" alt="Antigravity Agent Bridge icon">
+<img src="docs/images/antigravity-logo.png" width="92" alt="Antigravity Agent Bridge">
 
 # Antigravity Agent Bridge
 
-**Bring your Antigravity models into Cursor's native Agent experience.**
+**Make Google Antigravity the model engine behind Cursor's native Agent workflow.**
 
-Native model picker · Native thinking depth · Conversation continuity · Instant provider switching
+Native model picker · Multimodal image input · Native tool execution · Native approvals and recovery
 
 [![Release](https://img.shields.io/github/v/release/rizetngan/antigravity-harness-bridge?label=release)](https://github.com/rizetngan/antigravity-harness-bridge/releases/latest) ![Windows](https://img.shields.io/badge/Windows-x64-0078D4) ![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon-555) ![ACP](https://img.shields.io/badge/Agent%20protocol-ACP-4285F4)
 
 English · [简体中文](README.zh-CN.md)
 
-[Download](#download) · [Highlights](#highlights) · [Platforms](#platform-support) · [Installation](#installation) · [Agent-assisted installation](#agent-assisted-installation) · [Development](#development--validation)
+[Download](#download) · [Highlights](#highlights) · [Compatibility](#compatibility) · [Quick start](#quick-start) · [Agent installation](#agent-assisted-installation)
 
 </div>
 
 <p align="center">
-<img src="docs/images/macos-native-picker.png" width="67%" alt="Antigravity models and Low thinking depth in Cursor's native model picker">
-<img src="docs/images/macos-management.png" width="25%" alt="Antigravity management panel with connected account and model catalogue">
-<br><sub>V1.2.0 on macOS: actual native picker and management panel.</sub>
+<img src="docs/images/windows-3324-native-continuity.png" width="96%" alt="Real Cursor native conversation continuity on Windows">
+<br><sub>Real Cursor conversation capture from the earlier Windows 3.32.4 acceptance baseline. It illustrates the native workflow and is not presented as a V1.4.0 feature screenshot.</sub>
 </p>
 
-Antigravity Agent Bridge is built around Google's official Antigravity CLI and Agent Client Protocol (ACP). **Keep the Cursor editor, native conversation, and familiar workflow while using the models available to your signed-in Antigravity account.** No separate chat interface or manual copying between IDEs.
+Antigravity Agent Bridge is a native Cursor adapter built around Google's official Antigravity CLI and Agent Client Protocol (ACP). It brings the models available to your signed-in Antigravity account into Cursor's native model picker. Antigravity handles inference and upstream Agent orchestration; Cursor remains the editor, conversation surface, native tool host, approval UI and code review experience.
 
-The first production adapter is **Antigravity for Cursor**, validated on Windows and macOS. Other agent harnesses can use direct ACP where supported, or dedicated adapters where deeper integration is needed.
-
-> **V1.2.1 validation:** Windows x64 on Cursor 3.28.7 and 3.32.4 passed native model selection, Hydrogen Low chat and provider switching. The official CLI clean-install, 54 automated tests and real-resource patch/restore passed on both platforms. macOS 3.28.7 retains the previously live-tested native adapter; the V1.2.1 gateway passed a real Hydrogen Low request. macOS 3.32.4 also passed native Hydrogen Low chat, service stop/start and same-conversation context continuity using the released VSIX. Antigravity model execution uses the Antigravity account; the adapter preserves the host's native picker policies.
-
-> **V1.2.3:** Reduced unnecessary validation, improved recovery, stale-lock handling, bundled Node reuse and new-install port selection. Windows: 71 automated tests passed, real Cursor 3.32.4 resource install/restore and lifecycle probes passed. macOS retest and full native conversation regression were not performed for this release.
+**No IDE switching. No separate chat window. No manual copy-and-paste of code or context between tools.**
 
 ## Download
 
-**V1.2.3 stable** · Windows x64 / macOS Apple Silicon · See verified host versions below · CLI 1.5.18 tested
+**V1.4.0 stable** · Windows x64 / macOS Apple Silicon
 
-**[Download VSIX (both platforms)](https://github.com/rizetngan/antigravity-harness-bridge/releases/download/v1.2.3/antigravity-cursor-1.2.3.vsix)** · [Release notes](https://github.com/rizetngan/antigravity-harness-bridge/releases/tag/v1.2.3) · [All releases](https://github.com/rizetngan/antigravity-harness-bridge/releases)
+- [Download V1.4.0 VSIX](https://github.com/rizetngan/antigravity-harness-bridge/releases/download/v1.4.0/antigravity-cursor-1.4.0.vsix)
+- [V1.4.0 release notes](https://github.com/rizetngan/antigravity-harness-bridge/releases/tag/v1.4.0)
+- [All releases](https://github.com/rizetngan/antigravity-harness-bridge/releases)
 
-SHA-256: see the release asset digest for optional verification.
+SHA-256: use the asset digest shown on the GitHub Release page.
 
-**Installing the Antigravity desktop app alone is not sufficient.** The adapter requires Cursor and the separately installed [official Antigravity CLI (`agy`)](https://antigravity.google/docs/getting-started?tab=cli). Keep your desktop app; install the CLI only if missing, and use the official account sign-in flow. Use the dependency-check commands or agent-assisted installation below. Initial integration may require normal OS authorization; daily service switching does not require elevation or restart.
+The adapter requires Cursor and the separately installed [official Google Antigravity CLI (agy)](https://antigravity.google/docs/getting-started?tab=cli). The Antigravity desktop app is not the CLI. A working CLI and its official sign-in are reused; installing the extension does not reinstall or upgrade a working CLI.
 
 ## Highlights
 
-### Native model and reasoning-depth selection
+### 1. Antigravity models in Cursor's native picker
 
-Choose models inside Cursor's own picker. The V1.3.0 candidate shows clean model names with a native **Antigravity** badge on supported pickers. Cursor's thinking-depth controls show the options supported by each model.
+- Antigravity models coexist with Cursor's native models and Auto.
+- Clean model names with a native Antigravity source badge.
+- Models and supported Thinking options are discovered dynamically through ACP.
+- Returned Gemini 4 families are prioritized in this order: Neon → Carbon → Argon → Hydrogen.
+- Strict model-ID routing: Antigravity turns use official ACP; Cursor models and Auto retain Cursor's native execution route.
+- No silent fallback to a Cursor-billed model. Unavailable upstream models produce a visible error.
 
-The catalogue is discovered dynamically through ACP. The test account exposed 11 model families and 27 model/effort variants in V1.2.0; actual availability depends on the account and service.
+### 2. Keep Cursor's native Agent tools and approvals
 
-### Model selection in the V1.3.0 candidate
+Antigravity does more than return assistant text. Supported tool operations are delegated to the originating Cursor native execution context:
 
-| Action | Result |
+| User action | Native Cursor experience |
 | --- | --- |
-| Start Service | Show Antigravity first in the picker alongside Cursor models and Auto |
-| Stop Service | Stop ACP and hide the Antigravity models. Cursor models and Auto remain available |
-| Connection unavailable | A turn still assigned to Antigravity reports an error. Native Cursor turns use the Cursor route |
-| Restore Cursor | Restore original Workbench resources and remove the integration |
+| Read files | Uses the current editor context, including unsaved buffers, and respects Cursor Ignore / administrative policies |
+| Edit files | Native inline Diff with Undo, Keep and Review |
+| Run terminal commands | Native Pending approval with Run or Skip |
+| Search and browse | Native workspace grep_search and list_directory |
+| Standalone Agents | Same adapter capability in IDE and Agents / Glass windows |
 
-Choose the provider by selecting a model in the conversation. Starting and stopping Antigravity does not change the selected model. On Windows Cursor `3.32.4` (IDE and Agents/Glass windows), the V1.3.0 candidate has also passed live acceptance for **Cursor-native tool execution and approvals** over official `agy acp` (live unsaved editor buffer reads, `.cursorignore` enforcement, native inline Diff + `Undo / Keep / Review`, native terminal `Pending approval` Allow & `Skip`, `ls`, `grep`, and exact SHA-256 `Restore Cursor`). macOS regression is pending. The stable V1.2.3 download still uses service controls to switch model lists. [V1.3.0 validation record](docs/validation/host-native-bridge-v1.3.0.md)
+A host denial or cancellation is respected. The adapter does not bypass approval or silently switch to another execution path.
 
-### Real native Agent conversations
+### 3. Paste an image and let the model understand it
 
-<p align="center"><img src="docs/images/windows-3324-native-continuity.png" width="96%" alt="Windows 3.32.4 native chat continuity after service restart"><br><sub>V1.2.1 / Cursor 3.32.4: actual native conversation, including the follow-up after restarting the service.</sub></p>
+V1.4.0 forwards Cursor image attachments as native ACP image content blocks:
 
-<p align="center">
-<img src="docs/images/windows-native-chat.png" width="90%" alt="Real Windows Cursor native chat: Gemini 4 Hydrogen Low returned HYDROGEN_LOW_UI_OK">
-<br><sub>Windows: actual Gemini 4 Hydrogen Low request and response in Cursor.</sub>
-</p>
+- Supports mixed text-and-image turns and image-only turns.
+- Reads Cursor inline image data and blobStore attachments.
+- Keeps the attachment visible in Cursor's native conversation.
+- Sends images only to ACP models that explicitly advertise image input.
+- Supports PNG, JPEG, WebP and GIF; up to 10 images per message, 10 MB per image, and 16 MB total Base64 payload.
 
-<p align="center">
-<img src="docs/images/macos-native-chat.png" width="36%" alt="Real macOS Cursor native chat: HYDROGEN_LOW_MAC_UI_OK">
-<br><sub>macOS: independently verified Hydrogen Low conversation.</sub>
-</p>
+Image support depends on the selected model and the signed-in account. Unsupported models, unreadable attachments and oversized images are rejected with a clear error before sending.
 
-Cursor owns the visible transcript. The adapter maps ACP sessions, synchronizes visible context, and translates streamed responses, supported tool events and checkpoints into Cursor's native conversation. Tool permissions depend on ACP and the capabilities of the host.
+~~~mermaid
+flowchart LR
+  A[Paste image in Cursor] --> B[Read native attachment]
+  B --> C[Validate type and size]
+  C --> D[ACP image content]
+  D --> E[Antigravity multimodal understanding]
+  E --> F[Native Cursor conversation]
+~~~
 
-### A native panel with reversible integration
+### 4. One workflow for conversations and model switching
 
-Open Antigravity from Cursor's status bar to start or stop the service, connect the account, refresh the model catalogue, or restore Cursor. Multiple windows share the authenticated loopback gateway. The official `agy acp` process remains responsible for agent execution.
+- Cursor keeps the visible conversation and native Agent interface.
+- The bridge maps Cursor conversations to ACP sessions and synchronizes visible context.
+- Streamed model responses and supported tool events return to the native transcript.
+- Switching model sources does not require manual transcript copying.
+- After enabling or restoring the integration, use the panel's Restart Cursor action to apply the change.
 
-The integration is version-checked, backs up modified Workbench resources and verifies their hashes. It is not a Cursor fork or a generic OpenAI-compatible proxy, and does not extract OAuth credentials.
+### 5. Reversible, integrity-checked integration
 
-## Why this approach?
+- Checks Cursor Workbench structure and compatibility before enabling.
+- Backs up affected resources and records SHA-256 hashes.
+- Detects changes made by other extensions and supports verifiable coexistence.
+- Restore removes only identifiable bridge changes and preserves unrelated configuration and verifiable third-party edits.
+- A standalone recovery entry remains available if the extension panel cannot be opened.
 
-| Approach | Antigravity for Cursor | Separate IDEs | Generic model API | ACP-native host |
-| --- | --- | --- | --- | --- |
-| UI | Native Cursor Agent | Each IDE separately | Client-dependent | Native host Agent |
-| Model/effort picker | Native Cursor controls | Separate controls | Interface-dependent | Host-dependent |
-| Execution | Official Antigravity ACP | Separate agents | Usually model requests | Official ACP |
-| Continuity | Cursor-to-ACP session mapping | Manual workflow switching | Implementation-dependent | Host-dependent |
-| Switching | Start / Stop Service | Change IDE | Change endpoint | Host-dependent |
+This is not a Cursor fork or an OpenAI API proxy. It is an opt-in, version-aware Workbench adapter for Cursor's native Agent workflow, preserving the permission boundaries of both Cursor and ACP.
 
-For a client that already supports ACP, prefer Google's direct `agy acp` connection. The value of the native adapter is integration into the host's workflow, not building another model API.
+## How it compares
 
-## Platform support
-
-| Platform / client | Status | Installation |
+| Approach | What it solves | Workflow |
 | --- | --- | --- |
-| Windows x64 + Cursor 3.28.7 | Stable, live-tested | Shared VSIX; UAC for protected directories |
-| macOS Apple Silicon + Cursor 3.28.7 | V1.2.0 native UI verified; V1.2.1 gateway and resource regression passed | Shared VSIX; App Management authorization as needed |
-| Windows x64 + Cursor 3.32.4 | Live native picker, chat, switching and context continuity passed | Shared VSIX |
-| macOS Apple Silicon + Cursor 3.32.4 | Live native chat, switching and context continuity passed; resource compatibility and exact restore passed | Shared VSIX |
-| Windows ARM64 / Intel Mac / Linux | Not live-tested | Compatibility not established |
-| Zed, JetBrains and other ACP clients | Official direct ACP path | Follow client-specific Google documentation |
-| Other non-ACP agent harnesses | Future adapters | Host-specific validation required |
+| Antigravity for Cursor | Connects Antigravity ACP to Cursor's native Agent | Native picker, tool execution, Diff and approvals |
+| Two separate IDEs | Uses each product independently | Requires window switching and manual context handoff |
+| Generic OpenAI-compatible API | Exposes a model request endpoint | Does not automatically provide ACP Agent, session, tool or permission semantics |
+| ACP-native client | Runs official agy acp directly | Preferred for clients that already implement ACP |
 
-Cursor integration depends on version-specific Workbench resources. Recheck compatibility when Cursor updates. [Client compatibility matrix](docs/client-compatibility.md)
+The goal is not to build another model API. It is to bring Antigravity Agent capabilities into the workflow already provided by Cursor.
 
-## Installation
+## Compatibility
 
-**Quick setup (V1.2.3):** Install the VSIX → open the Antigravity management panel → choose Install and Connect if the CLI is missing (existing CLI is reused) → complete official sign-in if requested → Enable Native Models → fully quit and reopen Cursor → Start Service. The terminal steps below are an alternative.
+| Platform / Cursor | Status |
+| --- | --- |
+| Windows x64 · Cursor 3.32.4 | Native tool execution in IDE and Agents / Glass has a documented live acceptance record; V1.4.0 owner acceptance is complete |
+| Windows x64 · Cursor 3.28.7 | V1.4.0 compatibility target; adapter includes cross-version structural matching |
+| macOS Apple Silicon · Cursor 3.28.7 / 3.32.4 | Earlier native model, conversation and recovery baselines were live-tested; V1.4.0 cross-platform restart logic is covered by automated tests |
+| Windows ARM64, Intel Mac, Linux | No live compatibility claim |
 
-### Step 1: Detect and install the official CLI if needed
+Cursor Workbench is version-specific host implementation. After a Cursor update, inspect compatibility before applying changes. See the [client compatibility matrix](docs/client-compatibility.md) and [V1.4.0 validation record](docs/validation/v1.4.0.md).
 
-The desktop app and `agy` are distinct installation components. The bridge calls the official agent via `agy acp`, not the desktop application. Reuse a working CLI installation instead of reinstalling or upgrading it. These commands check PATH and the official default location, invoke Google's installer only when the CLI is missing, and verify the version and ACP command.
+## Quick start
+
+### Step 1: Check the official CLI
 
 **macOS · Terminal**
 
-```bash
+~~~bash
 set -e
 agy_bin="$(command -v agy || true)"
 if [ -z "$agy_bin" ] && [ -x "$HOME/.local/bin/agy" ]; then
@@ -129,11 +141,11 @@ if [ -z "$agy_bin" ]; then
 fi
 "$agy_bin" --version
 "$agy_bin" acp --help
-```
+~~~
 
 **Windows · PowerShell**
 
-```powershell
+~~~powershell
 $ErrorActionPreference = 'Stop'
 $agy = Get-Command agy.exe -ErrorAction SilentlyContinue
 $agyPath = if ($agy) { $agy.Source } else { Join-Path $env:LOCALAPPDATA 'agy\bin\agy.exe' }
@@ -145,115 +157,70 @@ if (-not (Test-Path $agyPath)) {
 if ($LASTEXITCODE -ne 0) { throw 'agy verification failed' }
 & $agyPath acp --help
 if ($LASTEXITCODE -ne 0) { throw 'ACP unavailable' }
-```
+~~~
 
-Default locations: macOS `~/.local/bin/agy`; Windows `%LOCALAPPDATA%\agy\bin\agy.exe`. The absolute path works even before PATH is refreshed. For a custom installation, use the actual executable or add its directory to PATH. If sign-in is required, launch the detected CLI and complete the official interactive sign-in. Reuse valid authentication when available.
+Default locations: macOS ~/.local/bin/agy; Windows %LOCALAPPDATA%\agy\bin\agy.exe. Reuse an existing working CLI. If sign-in is required, launch the CLI and complete Google's official account authentication.
 
-[Google's official CLI installation guide](https://antigravity.google/docs/getting-started?tab=cli)
+[Google CLI installation guide](https://antigravity.google/docs/getting-started?tab=cli)
 
-### Step 2: Enable Cursor integration
+### Step 2: Install and enable
 
-1. Download and install the VSIX; for an existing integration, follow the upgrade instructions below first.
-2. Open the Antigravity panel; choose Install and Connect if the CLI is missing. Complete official Antigravity sign-in when requested.
-3. Open **Antigravity** from the status bar and select **Enable Native Models**.
-4. Confirm any required system permission, then choose **Restart Cursor** in V1.3.0. For earlier versions, quit and reopen Cursor.
-5. Start Service and select an Antigravity model and thinking depth in Cursor's native picker. In the V1.3.0 candidate, select a Cursor model or Auto directly from the same picker. For stable V1.2.3, use Stop Service to switch back to the Cursor model list.
+1. Download the VSIX and choose Install from VSIX in Cursor.
+2. Open the Antigravity management panel. If the CLI is missing, choose Install and Connect.
+3. Complete official account sign-in if requested, then choose Enable Native Models.
+4. Confirm any required OS authorization and choose Restart Cursor.
+5. Select an Antigravity model and an available Thinking option in Cursor's native picker.
 
-**Upgrading:** restore the previous Workbench integration first, install the new VSIX, re-enable native models, then fully quit and reopen Cursor. Preserve your existing conversations and settings.
-
-### Terminal installation
-
-The following commands install V1.2.3; optional download digest is on the release page. Complete the CLI detection and installation step above first, including on machines that only have the desktop app. Initial integration is still confirmed from the management panel.
-
-**macOS**
-
-```bash
-set -e
-file="/tmp/antigravity-cursor-1.2.3.vsix"
-curl -fL --connect-timeout 15 \
-  https://github.com/rizetngan/antigravity-harness-bridge/releases/download/v1.2.3/antigravity-cursor-1.2.3.vsix \
-  -o "$file"
-"/Applications/Cursor.app/Contents/Resources/app/bin/cursor" \
-  --install-extension "$file" --force
-```
-
-Adjust the CLI path if Cursor is installed elsewhere. Grant App Management permission through normal macOS settings if prompted.
-
-**Windows PowerShell**
-
-```powershell
-$ErrorActionPreference = 'Stop'
-$file = Join-Path $env:TEMP 'antigravity-cursor-1.2.3.vsix'
-Invoke-WebRequest -UseBasicParsing 'https://github.com/rizetngan/antigravity-harness-bridge/releases/download/v1.2.3/antigravity-cursor-1.2.3.vsix' -OutFile $file
-cursor --install-extension $file --force
-```
-
-If `cursor` is not on PATH, use Install from VSIX in the editor or run `resources\app\bin\cursor.cmd` from the actual Cursor installation. Custom drives are supported. Cursor does not need to run as administrator permanently.
+Before upgrading an older integration, use its Restore Cursor action, install the new VSIX and enable the integration again. Keep conversations, project files and user settings.
 
 ## Agent-assisted installation
 
-Copy this prompt into an agent with access to the local computer, such as ChatGPT Work, Codex or Claude Code:
+Give this instruction to an agent that can operate the local computer, such as ChatGPT Work, Codex or Claude Code:
 
-```text
-Install the latest stable Antigravity Agent Bridge on this computer:
+~~~text
+Install Antigravity Agent Bridge V1.4.0 stable:
 https://github.com/rizetngan/antigravity-harness-bridge
 
-0. Choose a stable release and a verified host version from the compatibility matrix. Reuse a working CLI, and prefer Install and Connect when available. Antigravity execution uses the Antigravity account. Report any host picker restriction separately, without modifying its permission checks.
-1. Check OS, architecture, Cursor and CLI. The Antigravity desktop app is not the CLI. Check PATH and the official default locations (macOS ~/.local/bin/agy; Windows %LOCALAPPDATA%\agy\bin\agy.exe). Reuse an existing working CLI. If missing, install it directly using the official Google command for this OS instead of merely reporting a missing dependency:
-   macOS: curl -fsSL https://antigravity.google/cli/install.sh | bash
-   Windows PowerShell: & ([scriptblock]::Create((Invoke-RestMethod -Uri 'https://antigravity.google/cli/install.ps1'))) --skip-path --skip-aliases
-   Verify agy --version and agy acp --help using the actual executable path, even if PATH has not refreshed. Report any actual installation or compatibility failure; let me complete official sign-in if required.
-2. Download the latest stable VSIX from this repository's GitHub Releases. The published SHA-256 is available for optional verification.
-3. Check for an existing Workbench integration. Restore the previous integration before upgrading; preserve conversations and settings. Do not interrupt an active task.
-4. Install the VSIX and open the Antigravity panel. Explain the opt-in Workbench patch and backup before enabling it. Let me confirm any OS authorization; do not bypass security.
-5. Fully quit and reopen Cursor. Let me complete official Antigravity sign-in if needed.
-6. Verify the model picker behavior for the installed version. Send a no-tool test message with an account-available Antigravity model and effort to confirm that it uses ACP.
-7. Report the installed version, checksum, real test result and any manual authorization steps.
-```
+1. Check OS, CPU architecture, Cursor version and the official Google Antigravity CLI.
+2. Check PATH and the official default binary locations first. Reuse a working agy installation; do not reinstall it. Run Google's official installer only when the CLI is missing.
+3. Verify agy --version and agy acp --help. Let me complete official sign-in if required.
+4. Download antigravity-cursor-1.4.0.vsix from GitHub Releases and verify the published SHA-256.
+5. If an older Workbench integration exists, use its Restore Cursor action before upgrading. Preserve conversations, project files and user settings.
+6. Install the VSIX in Cursor and open the Antigravity panel. Explain the Workbench backup and opt-in integration before enabling; let me confirm any required OS authorization.
+7. Enable the integration, restart Cursor, and check the model picker, Antigravity service and account model catalogue.
+8. Send a test message using an Antigravity model available to this account. If the selected model supports images, test image input too.
+9. Report the installed version, SHA-256, Cursor version, CLI state and actual test results. Do not bypass Cursor or ACP permission controls.
+~~~
 
-## Recovery & troubleshooting
+## Recovery and troubleshooting
 
 | Situation | Action |
 | --- | --- |
-| Desktop app installed but agy is missing | Check the official default binary location; if absent, install the CLI in step 1 and verify `agy acp --help` |
-| Models do not appear | Check service/account status, refresh the catalogue, and fully restart Cursor after initial integration |
-| Cursor Free shows "Upgrade to unlock more models" | The adapter does not bypass Cursor's picker policies. Cursor natively allows selecting third-party/BYOK models when its official **OpenAI API Key** toggle (`Settings → Models → API Keys → OpenAI API Key`) is enabled |
-| Use a Cursor model | Select it directly in V1.3.0. In V1.2.3, stop the service first |
-| Model is present but requests fail | Reconnect and verify that ACP still exposes the selected model |
-| Updating Cursor or removing the extension | Restore Cursor first, then fully quit and reopen |
-| Cursor cannot launch | Close it and run the standalone recovery launcher; Node.js 22+ must be on PATH |
+| Models do not appear | Check CLI sign-in and service status, refresh the catalogue, and restart Cursor after enabling |
+| Image cannot be sent | Check model image support, attachment readability, format and size limits |
+| Cursor native models or Auto are unavailable | Inspect picker state; the adapter must not change native Cursor routing |
+| Antigravity request fails | Check ACP connection and account model availability; no silent fallback to Cursor models |
+| Integration breaks after a Cursor update | Inspect compatibility in the panel; restore or re-enable instead of manually replacing Workbench files |
+| Cursor cannot launch | Use the standalone Restore Cursor recovery entry created during installation |
 
-Recovery launchers:
+## Architecture and development
 
-- Windows: `%LOCALAPPDATA%\Antigravity for Cursor\recovery\<installation-id>\Restore Cursor.cmd`
-- macOS: `~/Library/Application Support/Antigravity for Cursor/recovery/<installation-id>/Restore Cursor.command`
+Google Antigravity CLI is the sole upstream. Official ACP owns Agent sessions and model execution; Cursor owns the native interface, host context and tool approvals; the local bridge handles model discovery, session mapping, event conversion and lifecycle.
 
-Recovery uses the original backed-up resources and recorded hashes. Keep these backups; do not overwrite Workbench with resources from unrelated Cursor versions.
+- [Architecture](docs/architecture.md)
+- [Client compatibility](docs/client-compatibility.md)
+- [Known limitations](docs/known-limitations.md)
+- [V1.4.0 validation record](docs/validation/v1.4.0.md)
+- [Historical V1.3.0 native tool validation](docs/validation/host-native-bridge-v1.3.0.md)
 
-## Architecture & other agent harnesses
-
-<p align="center"><img src="docs/images/current-cursor-flow.jpg" width="96%" alt="Current Cursor adapter and official Antigravity ACP architecture"><br><sub>Current Cursor adapter architecture.</sub></p>
-
-Antigravity ACP owns account access, inference and Agent orchestration. Cursor owns the visible transcript and its own execution policies. The V1.3.0 candidate delegates supported workspace operations to Cursor's originating native Agent Host session. The local bridge handles discovery, session mapping, event conversion and service lifecycle.
-
-<p align="center"><img src="docs/images/client-connection-modes.jpg" width="96%" alt="Direct ACP versus dedicated host adapter"></p>
-
-ACP-native clients can connect directly using the [official Google ACP editor guide](https://antigravity.google/docs/ide/extensions/acp). For non-ACP clients and deeper native integration, a tested host adapter is required. Host-neutral Bridge Core and the Adapter SDK remain roadmap goals, not universal V1.2.0 capabilities.
-
-[Architecture](docs/architecture.md) · [Roadmap](docs/roadmap.md) · [Adapter contract](docs/adapter-contract.md) · [Known limitations](docs/known-limitations.md)
-
-## Development & validation
-
-```bash
+~~~bash
 git clone https://github.com/rizetngan/antigravity-harness-bridge.git
 cd antigravity-harness-bridge
 npm install
 npm run check
 npm run package:vsix
-```
+~~~
 
-V1.2.0 passed 45 automated tests per platform, real-resource patch and exact restoration checks, native provider switching, and live Gemini 4 Hydrogen Low conversations on both platforms. Screenshots are genuine application captures or crops, not mockups; see [image provenance](docs/images/README.md).
+Independently maintained by [rizetngan](https://github.com/rizetngan). Antigravity and Cursor are products and services of their respective owners; this project is not affiliated with either company.
 
-Independently maintained by [rizetngan](https://github.com/rizetngan). Antigravity and Cursor are their respective products; this project is not an official product of either.
-
-[Issues](https://github.com/rizetngan/antigravity-harness-bridge/issues)
+[Report an issue](https://github.com/rizetngan/antigravity-harness-bridge/issues)

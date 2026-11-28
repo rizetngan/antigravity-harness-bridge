@@ -1,6 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {parseNativeHistory,nativeSnapshot,nativeHistoryFingerprint,nativeHistoryCursor,nativeHistoryDelta} from "../src/context/NativeHistory.ts";
+import { buildContextSnapshot } from "../src/context/ContextSnapshot.ts";
+
+test("synchronizes image-only turns and describes their attachment in imported history", () => {
+  const before = parseNativeHistory({ source: "native-turns", totalTurns: 0, entries: [] });
+  const entries = [{ role: "user", text: "", imageCount: 1 }, { role: "assistant", text: "A red square" }];
+  const cursor = nativeHistoryCursor(before, entries);
+  const after = parseNativeHistory({ source: "native-turns", totalTurns: 1, entries });
+  assert.deepEqual(nativeHistoryDelta(after, cursor), []);
+  assert.match(buildContextSnapshot(nativeSnapshot("test", after)), /\[USER\] \[Image attached\]/);
+  assert.notEqual(cursor.nativeHistoryFingerprint, nativeHistoryFingerprint([
+    { role: "user", text: "" }, entries[1],
+  ], 1));
+});
 test("validates native history, rejects hidden fields, and fingerprints rolling visible turns",()=>{
  const h=parseNativeHistory({source:"native-turns",totalTurns:1,entries:[
   {role:"user",text:"same",hidden:"secret"},

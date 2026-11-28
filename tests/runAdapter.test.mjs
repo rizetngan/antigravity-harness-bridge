@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   adaptSessionUpdate,
   buildCheckpointData,
+  buildPromptBlocks,
   buildPromptText,
   getConversationId,
   getRequestedMode,
@@ -11,6 +12,7 @@ import {
   getUserText,
   getUserMessage,
   withoutCurrentUserMessage,
+  validatePromptImages,
 } from "../src/gateway/runAdapter.ts";
 
 const runRequest = {
@@ -26,6 +28,22 @@ const runRequest = {
   },
   conversationState: { turns: ["previous-turn"], mode: 3 },
 };
+
+test("builds ACP text and image blocks for mixed and image-only turns", () => {
+  const image = { data: "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", mimeType: "image/gif" };
+  const images = validatePromptImages([image]);
+  assert.deepEqual(buildPromptBlocks("Describe the image", images), [
+    { type: "text", text: "Describe the image" }, { type: "image", ...image },
+  ]);
+  const imageOnly = buildPromptBlocks("", images);
+  assert.match(imageOnly[0].text, /without additional text/);
+  assert.deepEqual(imageOnly[1], { type: "image", ...image });
+  assert.throws(() => validatePromptImages([{ ...image, mimeType: "image/svg+xml" }]), /仅支持/);
+  assert.throws(() => validatePromptImages([{ ...image, data: "R0=="}]), /Base64/);
+  assert.throws(() => validatePromptImages(Array(11).fill(image)), /10 张/);
+  assert.throws(() => validatePromptImages([{ ...image, data: "AAAA".repeat(3_495_255) }]), /10 MB/);
+  assert.throws(() => validatePromptImages(Array(2).fill({ ...image, data: "AAAA".repeat(2_200_000) })), /16 MB/);
+});
 
 test("extracts Cursor conversation, user message, model, and Thinking selection", () => {
   assert.equal(getConversationId(runRequest), "composer-123");

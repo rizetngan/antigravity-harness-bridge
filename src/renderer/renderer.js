@@ -5,6 +5,86 @@
   let catalogue, catalogueAt = 0;
   const active = new Set();
   const json = value => value?.toJson ? value.toJson({ emitDefaultValues: false }) : value;
+  const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+  const IMAGE_TYPES = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' };
+  const base64 = bytes => {
+    let text = '';
+    for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    return btoa(text);
+  };
+  function decodeBytes(value) {
+    return typeof value === 'string'
+      ? Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))
+      : value;
+  }
+  function selectedImages(user) {
+    const context = user?.selectedContext ?? user?.selected_context;
+    return context?.selectedImages ?? context?.selected_images ?? [];
+  }
+  function attachmentSources(user, model) {
+    const images = selectedImages(user);
+    if (!Array.isArray(images)) throw new Error('图片附件格式无效。');
+    if (images.length > 10) throw new Error('每条消息最多可发送 10 张图片。');
+    if (images.length && model?.supportsImages !== true) throw new Error('当前 Antigravity 模型不支持图片输入，请切换模型。');
+    return images.map(image => {
+      const oneof = image?.dataOrBlobId ?? image?.data_or_blob_id;
+      const inline = image?.blobIdWithData ?? image?.blob_id_with_data ??
+        (oneof?.case === 'blobIdWithData' ? oneof.value : undefined);
+      return {
+        data: image?.data ?? (oneof?.case === 'data' ? oneof.value : undefined) ?? inline?.data,
+        blobId: image?.blobId ?? image?.blob_id ?? (oneof?.case === 'blobId' ? oneof.value : undefined) ??
+          inline?.blobId ?? inline?.blob_id,
+        mimeType: image?.mimeType ?? image?.mime_type,
+        path: image?.path,
+      };
+    });
+  }
+  function imageMime(bytes) {
+    const head = String.fromCharCode(...bytes.subarray(0, 12));
+    if (head.startsWith('\x89PNG\r\n\x1a\n')) return IMAGE_TYPES.png;
+    if (head.startsWith('\xff\xd8\xff')) return IMAGE_TYPES.jpg;
+    if (head.startsWith('RIFF') && head.slice(8, 12) === 'WEBP') return IMAGE_TYPES.webp;
+    if (head.startsWith('GIF87a') || head.startsWith('GIF89a')) return IMAGE_TYPES.gif;
+  }
+  async function readImages(sources, getBlob) {
+    const images = [];
+    let total = 0;
+    for (const source of sources) {
+      let data = source.data;
+      if (!data?.length && source.blobId?.length && getBlob) {
+        try { data = await getBlob(source.blobId); } catch {
+          throw new Error('无法读取 Cursor 的本地图片附件，请重新粘贴或拖入图片。');
+        }
+      }
+      if (!data?.length) throw new Error('此图片附件在本地没有可读取的数据，请重新粘贴或拖入图片。');
+      if (typeof data === 'string' && data.length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4) {
+        throw new Error('单张图片不能超过 10 MB，请压缩后重试。');
+      }
+      let bytes;
+      try { bytes = decodeBytes(data); } catch { throw new Error('图片附件的 Base64 数据无效。'); }
+      if (!(bytes instanceof Uint8Array) || !bytes.length) throw new Error('图片附件数据无效。');
+      if (bytes.length > MAX_IMAGE_BYTES) throw new Error('单张图片不能超过 10 MB，请压缩后重试。');
+      total += Math.ceil(bytes.length / 3) * 4;
+      if (total > 16 * 1024 * 1024) throw new Error('图片附件编码后合计超过 16 MB，请压缩或减少图片。');
+      const detected = imageMime(bytes);
+      const extension = typeof source.path === 'string' ? /\.([a-z]+)$/i.exec(source.path)?.[1].toLowerCase() : undefined;
+      const declared = typeof source.mimeType === 'string' ? source.mimeType.trim().toLowerCase() : '';
+      const mimeType = declared || detected || IMAGE_TYPES[extension];
+      if (!Object.values(IMAGE_TYPES).includes(mimeType) || (detected && detected !== mimeType)) {
+        throw new Error('图片附件仅支持 PNG、JPEG、WebP 和 GIF，且图片内容须与声明格式一致。');
+      }
+      images.push({ data: base64(bytes), mimeType });
+    }
+    return images;
+  }
+  function userMessageOf(action) {
+    const request = action?.userMessageAction ?? action?.user_message_action ??
+      (action?.case === 'userMessageAction' ? action.value : undefined);
+    return request?.userMessage ?? request?.user_message;
+  }
+  function withoutAttachmentData(user) {
+    return { userMessageAction: { userMessage: { text: user.text, messageId: user.messageId ?? user.message_id, mode: user.mode } } };
+  }
   function trace(event, data = {}) {
     try {
       const records = globalThis.__antigravityBridgeDiagnostics ||= [];
@@ -136,10 +216,14 @@
   }
 
   async function call(endpoint, body, signal) {
+    const encoded = body === undefined ? undefined : JSON.stringify(body);
+    if (body?.images?.length && new TextEncoder().encode(encoded).length > 20 * 1024 * 1024) {
+      throw new Error('消息和图片合计超过 20 MB，请缩短文字或减少图片。');
+    }
     const response = await fetch(config.url + endpoint, {
       method: body === undefined ? 'GET' : 'POST',
       headers: { authorization: 'Bearer ' + config.token, 'content-type': 'application/json' },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal,
+      ...(encoded === undefined ? {} : { body: encoded }), signal,
     });
     if (!response.ok) {
       let detail = '';
@@ -196,13 +280,19 @@
 
     const catalog = await getTurnCatalogue();
     const first = sanitizeRun(initial, catalog.models || []);
+    const originalUser = userMessageOf(runRequestOf(initial)?.action);
+    const selection = resolveModelSelection(first.runRequest.requestedModel.modelId, catalog.models);
+    const sources = attachmentSources(originalUser, selection.model);
+    if (sources.length) {
+      first.runRequest.action = withoutAttachmentData(originalUser);
+      delete first.runRequest.preFetchedBlobs;
+    }
     const id = crypto.randomUUID(), controller = new AbortController();
     const abort = () => controller.abort(options.signal?.reason);
     if (options.signal?.aborted) abort(); else options.signal?.addEventListener('abort', abort, { once: true });
     active.add(controller);
     let pump, checkpointState;
     const kvWaiters = new Map(); let nextKvId = 1000000;
-    const base64 = bytes => { let text = ''; for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192)); return btoa(text); };
     async function* storeBlob(type, value) {
       const Type = globalThis.__antigravityBridge.nativeType(type);
       const bytes = Type.fromJson(value, { ignoreUnknownFields: false }).toBinary();
@@ -223,7 +313,7 @@
       } finally { clearTimeout(timer); kvWaiters.delete(id); controller.signal.removeEventListener('abort', onAbort); }
     }
     async function* checkpoint(data) {
-      const user = yield* storeBlob('UserMessage', data.userMessage);
+      const user = yield* storeBlob('UserMessage', { ...originalUser, ...data.userMessage });
       const steps = [];
       for (const step of data.steps) steps.push(yield* storeBlob('ConversationStep', step));
       const turn = yield* storeBlob('ConversationTurnStructure', { agentConversationTurn: {
@@ -236,7 +326,36 @@
       yield service.methods.run.O.fromJson({ conversationCheckpointUpdate: checkpointState }, { ignoreUnknownFields: false });
     }
     try {
-      const response = await call('/sessions/' + id + '/start', { first }, controller.signal);
+      const blobs = new Map();
+      for (const source of sources) {
+        if (source.data?.length || !source.blobId?.length) continue;
+        let blobId;
+        try { blobId = base64(decodeBytes(source.blobId)); }
+        catch { throw new Error('Cursor 图片附件的本地引用无效。'); }
+        if (blobs.has(blobId)) continue;
+        const requestId = nextKvId++;
+        yield service.methods.run.O.fromJson({ kvServerMessage: { id: requestId, getBlobArgs: { blobId } } });
+        const timeout = AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]);
+        const listener = new AbortController();
+        const cancelled = new Promise((_, reject) => {
+          if (timeout.aborted) reject(new Error('读取 Cursor 图片附件已取消。'));
+          else timeout.addEventListener('abort', () => reject(new Error('读取 Cursor 图片附件已取消或超时。')), { once: true, signal: listener.signal });
+        });
+        try {
+          for (;;) {
+            const next = await Promise.race([iterator.next(), cancelled]);
+            if (next.done) break;
+            const value = json(next.value)?.kvClientMessage;
+            if (value?.id === requestId) {
+              blobs.set(blobId, value.getBlobResult?.blobData);
+              break;
+            }
+            buffered.push(next.value);
+          }
+        } finally { listener.abort(); }
+      }
+      const images = await readImages(sources, blobId => blobs.get(base64(decodeBytes(blobId))));
+      const response = await call('/sessions/' + id + '/start', { first, ...(images.length ? { images } : {}) }, controller.signal);
       options.onHeader?.(new Headers());
       // Cursor may send a prewarm request or heartbeat before its actual runRequest.
       // Preserve those messages for the local session instead of bypassing the bridge.
@@ -338,7 +457,7 @@
           name: id, serverModelName: id, clientDisplayName: displayName,
           inputboxShortModelName: shortName, defaultOn: true,
           supportsAgent: true, supportsNonMaxMode: true, supportsMaxMode: false,
-          supportsImages: false,
+          supportsImages: model.supportsImages === true,
           supportsThinking: Boolean(variant.thinking), supportsAutoContext: true,
           ...(Number.isFinite(model.contextWindow) ? { contextTokenLimit: model.contextWindow } : {}),
           supportsPlanMode: model.supportsPlanMode !== false,
@@ -504,13 +623,9 @@
     if (selected.length && typeof turn.blobStore?.getBlob !== 'function') {
       throw new Error('Antigravity: native conversation history is unavailable.');
     }
-    const bytesOf = ref => {
-      if (typeof ref !== 'string') return ref;
-      return Uint8Array.from(atob(ref.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
-    };
     async function read(type, ref) {
       if (!ref) throw new Error('Antigravity: a native history reference is missing.');
-      const bytes = await turn.blobStore.getBlob(turn.ctx, bytesOf(ref));
+      const bytes = await turn.blobStore.getBlob(turn.ctx, decodeBytes(ref));
       if (!bytes) throw new Error('Antigravity: a native history blob is unavailable.');
       return jsonNative(globalThis.__antigravityBridge.nativeType(type).fromBinary(bytes));
     }
@@ -521,7 +636,7 @@
       if (!agent) continue; // Non-agent turns are not sent as conversational instructions.
       turnIndices.push(refs.length - selected.length + index + 1);
       const user = await read('UserMessage', agent.userMessage);
-      entries.push({ role: 'user', text: shorten(user.text), imageCount: Array.isArray(user.images) ? user.images.length : 0 });
+      entries.push({ role: 'user', text: shorten(user.text), imageCount: selectedImages(user).length || user.images?.length || 0 });
       const text = [], tools = [];
       for (const stepRef of agent.steps || []) {
         const step = await read('ConversationStep', stepRef);
@@ -1016,7 +1131,6 @@
     active.add(controller);
     const inFlightTools = new Set();
     let checkpointState = run.conversationState || {}, completed = false, hasCheckpoint = false;
-    const base64 = bytes => { let text = ''; for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192)); return btoa(text); };
     async function store(type, value) {
       const bytes = globalThis.__antigravityBridge.nativeType(type).fromJson(value, { ignoreUnknownFields: false }).toBinary();
       const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
@@ -1034,9 +1148,7 @@
       const history = await readVisibleHistory(turn);
       const first = sanitizeRun({ runRequest: run }, catalog.models || []);
       const user = run.action.userMessageAction.userMessage;
-      first.runRequest.action = { userMessageAction: { userMessage: {
-        text: user.text, messageId: user.messageId, mode: user.mode,
-      } } };
+      first.runRequest.action = withoutAttachmentData(user);
       // The server receives the visible transcript, not native root/system/blob references.
       first.runRequest.conversationState = { mode: run.conversationState?.mode, turns: [] };
       const selectedId = first.runRequest.requestedModel.modelId.slice(prefix.length);
@@ -1044,12 +1156,16 @@
           !catalog.models?.some(model => model.id === selectedId || model.variants?.some(variant => variant.id === selectedId))) {
         throw new Error('Antigravity model is not available in the current account catalogue.');
       }
+      const model = resolveModelSelection(first.runRequest.requestedModel.modelId, catalog.models).model;
+      const images = await readImages(attachmentSources(user, model),
+        turn.blobStore.getBlob && (blobId => turn.blobStore.getBlob(turn.ctx, decodeBytes(blobId))));
       const execution = executionContext(turn);
       const nativeHost = discoverNativeHostTools(turn, execution);
       trace('ACP strategy turn', { modelId: first.runRequest.requestedModel.modelId, nativeTools: nativeHost.tools });
       turn.runOptions?.onNetworkPhaseStart?.();
       const response = await call('/sessions/' + id + '/start', {
         first,
+        ...(images.length ? { images } : {}),
         history,
         execution,
         ...(nativeHost.tools.length ? { hostCapabilities: { nativeTools: nativeHost.tools } } : {}),
@@ -1105,7 +1221,7 @@
     }
   }
   globalThis.__antigravityBridge = {
-    version: 22,
+    version: 23,
     isProviderActive: () => providerActive,
     filterVisibleModels,
     preferredVisibleIds,

@@ -14,7 +14,7 @@ function setup(events = [{ message: { interactionUpdate: { textDelta: { text: "o
   const storage = new Map();
   storage.set("antigravity-cursor.catalogue.v1.http://127.0.0.1:28743", JSON.stringify({ models }));
   const context = vm.createContext({
-    console: { info(){}, warn(){} }, localStorage: { getItem: key => storage.get(key) ?? (key.endsWith(".provider") ? null : key.endsWith(".preferences") ? null : JSON.stringify({models:[model]})), setItem(key,value){storage.set(key,value);} }, crypto: webcrypto, AbortController, AbortSignal, Headers, TextDecoder, btoa, atob, Uint8Array,
+    console: { info(){}, warn(){} }, localStorage: { getItem: key => storage.get(key) ?? (key.endsWith(".provider") ? null : key.endsWith(".preferences") ? null : JSON.stringify({models:[model]})), setItem(key,value){storage.set(key,value);} }, crypto: webcrypto, AbortController, AbortSignal, Headers, TextDecoder, TextEncoder, btoa, atob, Uint8Array,
     setTimeout: fn => { timer=fn; return 1; }, clearTimeout(){},
     fetch: async (url, init) => {
       requests.push({ url, body: init.body ? JSON.parse(init.body) : undefined });
@@ -59,6 +59,47 @@ test("leaves ordinary Cursor models on the original strategy", async()=>{
   await t.strategy.executeTurn(t.turn);
   assert.equal(t.nativeCalls(),1);
   assert.equal(t.requests.filter(r=>r.url.endsWith("/start")).length,0);
+});
+
+test("forwards Cursor image bytes once and preserves the native attachment checkpoint", async () => {
+  const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+  const selectedImages = [
+    { data, uuid: "inline" },
+    { blobIdWithData: { data: Uint8Array.from(Buffer.from(data, "base64")) }, mimeType: "image/png" },
+    { blob_id: "AQI=", mime_type: "image/png" },
+  ];
+  const { bridge, turn, strategy, requests, blobs } = setup(undefined, [{ ...model, supportsImages: true }]);
+  assert.equal(bridge.mergeModels({}, [])[0].supportsImages, true);
+  const selectedContext = { selectedImages, extraContext: ["local only"] };
+  turn.action.userMessageAction.userMessage = { ...userMessage, selectedContext };
+  turn.blobStore.getBlob = async (ctx, ref) => {
+    assert.equal(ctx, turn.ctx);
+    assert.deepEqual([...ref], [1, 2]);
+    return Uint8Array.from(Buffer.from(data, "base64"));
+  };
+  await strategy.executeTurn(turn);
+  const { body } = requests.find(request => request.url.endsWith("/start"));
+  assert.deepEqual(body.images, Array.from({ length: 3 }, () => ({ data, mimeType: "image/png" })));
+  assert.equal(body.first.runRequest.action.userMessageAction.userMessage.selectedContext, undefined);
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(blobs[0].bytes)).selectedContext, JSON.parse(JSON.stringify(selectedContext)));
+});
+
+test("reports unsupported formats, unavailable references, and oversize images before sending", async () => {
+  const oversized = new Uint8Array(10 * 1024 * 1024 + 1);
+  for (const [image, expected] of [
+    [{ data: "YQ==", mimeType: "image/svg+xml" }, /仅支持/],
+    [{ promptUploadRef: { id: "remote" } }, /没有可读取的数据/],
+    [{ data: oversized, mimeType: "image/png" }, /10 MB/],
+  ]) {
+    const t = setup(undefined, [{ ...model, supportsImages: true }]);
+    t.turn.action.userMessageAction.userMessage = { ...userMessage, selected_context: { selected_images: [image] } };
+    await assert.rejects(t.strategy.executeTurn(t.turn), expected);
+    assert.equal(t.requests.some(request => request.url.endsWith("/start")), false);
+  }
+  const t = setup();
+  assert.equal(t.bridge.mergeModels({}, [])[0].supportsImages, false);
+  t.turn.action.userMessageAction.userMessage = { ...userMessage, selectedContext: { selectedImages: [{ data: "YQ==" }] } };
+  await assert.rejects(t.strategy.executeTurn(t.turn), /不支持图片输入/);
 });
 test("ACP failure is surfaced without falling back", async()=>{
   const t=setup([{error:"provider unavailable"}]);
@@ -259,6 +300,29 @@ test("legacy RPC passes through native models and Auto without consulting Antigr
   assert.deepEqual(await run("cursor-model"),["native"]);
   await assert.rejects(run("antigravity/gemini-test"),/service is stopped/);
   assert.equal(native.length,4);
+});
+
+test("legacy RPC fetches an image blob through Cursor KV before starting the bridge turn", async () => {
+  const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+  const t = setup([{ done: true }], [{ ...model, supportsImages: true }]);
+  const service = { typeName: "agent.v1.AgentService", methods: { run: { O: { fromJson: value => value } } } };
+  const client = t.bridge.wrapClient({ run() { assert.fail("Image went to Cursor instead of Antigravity"); } }, service);
+  let requestId;
+  const input = (async function* () {
+    yield { runRequest: {
+      requestedModel: { modelId: "antigravity/gemini-test" },
+      action: { userMessageAction: { userMessage: {
+        selectedContext: { selectedImages: [{ blobId: "AQI=" }] },
+      } } },
+    } };
+    yield { kvClientMessage: { id: requestId, getBlobResult: { blobData: data } } };
+  })();
+  const stream = client.run(input);
+  const get = (await stream.next()).value.kvServerMessage;
+  requestId = get.id;
+  assert.equal(get.getBlobArgs.blobId, "AQI=");
+  assert.equal((await stream.next()).done, true);
+  assert.deepEqual(t.requests.find(request => request.url.endsWith("/start")).body.images, [{ data, mimeType: "image/png" }]);
 });
 
 test("RPC model lookups put Antigravity first and preserve native records",async()=>{

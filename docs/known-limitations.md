@@ -1,14 +1,14 @@
-# Known limitations
+# 已知限制
 
-1. **Version compatibility** — this release targets the tested Cursor 3.28.7 resources. Workbench updates require revalidation; native live tests were performed in Desktop mode.
-2. **Context** — cross-model visible text and restart recovery have been verified. When a new ACP session is required, at most 24 recent turns are read and compacted to a bounded prompt. Tool summaries are not complete tool outputs, and images are not transferred.
-3. **Model selection** — RC1 retained model and effort across renderer reload and full app restart. V1.0.0 uses stable model labels with connection status reported separately. Cached model entries do not authorize model invocation; the gateway checks live availability.
-4. **Tools** — file read/write and terminal output passed real test-workspace calls, with single-use confirmation for write and terminal. Only local workspace use has been validated; a terminal working-directory check is not an operating-system sandbox.
-5. **Application signature** — modifying Workbench resources invalidates the original signature while patched. Exact restoration from the verified originals has been tested by the command-line recovery tool. Native Restore Cursor and re-enable passed on the isolated installation.
-6. **Profiles** — one user-data profile per app installation; separate installations have independent loopback addresses and tokens. Service start/stop should occur in the owning window.
-7. **Authentication** — official CLI sign-in can expire independently of Cursor. Use Sign In / Reconnect and refresh models.
-8. **Scope** — macOS initial target; remote/cloud workspaces, image payloads, full tool transcript migration and Cursor context-window reporting are not fully supported.
-
-9. **Multi-harness scope** — V1.2.0 ships only the Cursor native adapter. ACP-native editors can use Google's documented direct agy acp route, but those clients have not all been tested by this repository. Non-ACP hosts need separate native adapters.
-10. **ACP model visibility** — model visibility varies by client. Google documents Gemini availability across ACP clients and third-party model availability only for a subset of supported clients. Do not infer full account catalogue access from ACP support alone.
-11. **Bridge Core** — the host-neutral Bridge Core and Adapter SDK are roadmap items, not shipped components in V1.2.0.
+1. **Workbench 版本相关** — Cursor 原生适配依赖宿主内部资源。Cursor 更新后必须重新检查结构锚点、哈希、Desktop / Glass 资源和恢复流程；不兼容时停止修改，不强行打补丁。
+2. **平台验收范围** — Windows Cursor 3.32.4 的 IDE 与 Agents / Glass 原生工具链有完整实机记录。macOS 有既有原生模型、对话和恢复基线；不要把历史基线描述为 V1.4.0 新增原生工具链的完整回归。
+3. **图片输入** — 仅支持 PNG、JPEG、WebP、GIF；每条消息最多 10 张，每张最大 10 MB，Base64 总量最大 16 MB。必须由所选 ACP 模型明确声明图片输入能力。
+4. **附件读取** — 图片来自 Cursor 当前消息的内联数据或 blobStore。附件引用不可读取、格式与实际数据不一致或数据损坏时，会在发送前报错。
+5. **上下文** — 只同步 Cursor 可见的对话内容，排除隐藏推理。新建 ACP Session 时会按既定预算读取并压缩最近可见轮次；工具历史是摘要，不等同于完整原始工具输出。
+6. **模型可用性** — 模型目录由 ACP 动态返回，实际可用性取决于账号、模型和服务状态。缓存模型名称不代表当前模型可调用；不可用时显示错误，不静默回退到 Cursor 计费模型。
+7. **宿主权限** — 文件和终端操作遵循 Cursor 原生上下文与审批。Cursor 拒绝或取消后不绕过执行。路径范围检查不等于操作系统级沙箱。
+8. **应用签名** — 启用期间会修改 Cursor Workbench 资源，可能使原始应用签名校验失效。插件会备份受影响文件并记录 SHA-256；恢复后应重新检查原始资源哈希。
+9. **第三方插件共存** — 可识别且可验证的修改可以按共存模式叠加；如果第三方插件后续重置或覆盖 Workbench，需要重新检查并按面板提示处理。
+10. **认证** — Antigravity CLI 登录状态独立于 Cursor。账号认证失效时，使用管理面板重新连接并刷新模型。
+11. **多 Harness 范围** — 当前正式交付是 Cursor 原生适配器。ACP-native 客户端可优先按 Google 官方文档直连；其他非 ACP Harness 仍需独立适配器。
+12. **非目标平台** — Windows ARM64、Intel Mac 和 Linux 尚未建立本项目的实机兼容结论。

@@ -46,6 +46,20 @@ const catalogue = {
   ],
 };
 
+test("uses ACP image capability only when a model has no explicit input types", () => {
+  const [first, second, third] = catalogue.modelFamilies;
+  const families = [
+    { ...first, supportedInputTypes: ["text"] },
+    { ...second, supportedInputTypes: ["image/webp"] },
+    third,
+  ];
+  const capabilities = supportsPromptImages => buildCursorModelDefinitions({
+    ...catalogue, supportsPromptImages, modelFamilies: families,
+  }).map(model => model.supportsImages);
+  assert.deepEqual(capabilities(true), [false, true, true]);
+  assert.deepEqual(capabilities(false), [false, true, false]);
+});
+
 test("builds model families from the live ACP configuration", () => {
   const models = buildCursorModelDefinitions(catalogue);
   assert.equal(models.length, 5);

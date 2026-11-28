@@ -24,6 +24,7 @@ export interface CursorModelDefinition {
     defaultEffort?: string;
   };
   supportedInputTypes: string[];
+  supportsImages: boolean;
   supportsPlanMode: boolean;
   contextWindow?: number;
 }
@@ -33,13 +34,14 @@ export function buildCursorModelDefinitions(
 ): CursorModelDefinition[] {
   const supportsPlanMode = catalogue.modeOptions.includes("plan");
   return catalogue.modelFamilies
-    .map(family => toCursorModelDefinition(family, supportsPlanMode))
+    .map(family => toCursorModelDefinition(family, supportsPlanMode, catalogue.supportsPromptImages === true))
     .sort((left, right) => modelPriority(left) - modelPriority(right));
 }
 
 function toCursorModelDefinition(
   family: AntigravityModelFamily,
   supportsPlanMode: boolean,
+  supportsPromptImages: boolean,
 ): CursorModelDefinition {
   return {
     id: family.id,
@@ -59,6 +61,9 @@ function toCursorModelDefinition(
         }
       : {}),
     supportedInputTypes: family.supportedInputTypes,
+    supportsImages: family.supportedInputTypes.length
+      ? family.supportedInputTypes.some(type => /^image(?:\/|$)/i.test(type.trim()))
+      : supportsPromptImages,
     supportsPlanMode,
   };
 }

@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import { sessionWorkspace, workspaceIdentity, type SessionWorkspace } from "./workspacePolicy.js";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import type { ContentBlock } from "@agentclientprotocol/sdk";
 import { existsSync, promises as fs } from "node:fs";
 import { homedir } from "node:os";
 import { isCursorResources, platformPaths, pathIdentity, samePath } from "../platform.ts";
@@ -22,7 +23,9 @@ import { CursorCompatibility } from "../cursor/compat.js";
 import {
   adaptSessionUpdate,
   buildCheckpointData,
+  buildPromptBlocks,
   buildPromptText,
+  IMAGE_ONLY_PROMPT,
   getConversationId,
   getCustomSystemPrompt,
   getRunRequest,
@@ -31,6 +34,7 @@ import {
   getUserMessage,
   getUserText,
   getRequestedMode,
+  validatePromptImages,
   withoutCurrentUserMessage,
 } from "./runAdapter.js";
 
@@ -586,7 +590,7 @@ export class AntigravityGateway {
       return this.sendJson(response, 200, {
         ok: true,
         running: this.running,
-        version: "1.3.0",
+        version: "1.4.0",
         profileId: this.profileId,
         catalogRequests: this.catalogRequestCount,
         runRequests: this.runRequestCount,
@@ -748,7 +752,9 @@ export class AntigravityGateway {
       if (size > MAX_BODY_BYTES) throw new Error("Cursor request body exceeds the 20 MB limit.");
       chunks.push(value);
     }
-    const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+    let parsed: unknown;
+    try { parsed = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"); }
+    catch { throw new Error("Cursor sent an invalid JSON request body."); }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       throw new Error("Cursor sent an invalid request body.");
     }
@@ -761,6 +767,7 @@ export class AntigravityGateway {
     const runRequest = getRunRequest(first);
     const conversationId = getConversationId(runRequest) || runId;
     const currentText = getUserText(runRequest);
+    const images = validatePromptImages(body.images);
     const modelId = getSelectedModelId(runRequest);
 
     if (!this.catalogue) await this.refreshCatalogue();
@@ -769,6 +776,8 @@ export class AntigravityGateway {
       item.id === modelId || item.variants.some((variant) => variant.id === modelId),
     );
     if (!model) throw new Error(`Antigravity model "${modelId || "(empty)"}" is not in the current account catalogue.`);
+
+    if (images.length && !model.supportsImages) throw new Error("当前 Antigravity 模型不支持图片输入，请切换模型。");
 
     const nativeHistory = parseNativeHistory(body.history);
     let snapshot = nativeHistory ? nativeSnapshot(conversationId, nativeHistory) : emptySnapshot(conversationId);
@@ -845,11 +854,11 @@ export class AntigravityGateway {
       const agentDelta = session.isNew
         ? snapshot.agentMessages
         : snapshot.agentMessages.slice(stored?.lastAgentMessageCount ?? 0);
-      const contextMessages = nativeHistory ? visibleDelta : withoutCurrentUserMessage(visibleDelta, currentText);
-      const contextAgentMessages = withoutCurrentUserMessage(agentDelta, currentText);
-      const currentMessage = [...snapshot.messages].reverse().find((message) =>
+      const contextMessages = nativeHistory ? visibleDelta : withoutCurrentUserMessage(visibleDelta, currentText, images.length);
+      const contextAgentMessages = withoutCurrentUserMessage(agentDelta, currentText, images.length);
+      const currentMessage = !nativeHistory && currentText ? [...snapshot.messages].reverse().find(message =>
         message.role === "user" && normalize(message.text) === normalize(currentText),
-      );
+      ) : undefined;
       const contextText = buildContextSnapshot({
         ...snapshot,
         messages: contextMessages,
@@ -859,14 +868,10 @@ export class AntigravityGateway {
         currentMessage?.fileRefs.length
           ? "Files attached to the current request:\\n" + currentMessage.fileRefs.map((file) => "- " + file).join("\\n")
           : "",
-        currentMessage?.imageCount
-          ? "Image attachments detected: " + currentMessage.imageCount +
-            ". Their image payload is not yet transferred to Antigravity; do not infer their contents."
-          : "",
       ].filter(Boolean).join("\\n\\n");
       const promptText = buildPromptText(
         [contextText, attachmentContext].filter(Boolean).join("\\n\\n"),
-        currentText || "Continue the current task using the imported Cursor conversation context.",
+        currentText || (images.length ? IMAGE_ONLY_PROMPT : "Continue the current task using the imported Cursor conversation context."),
         [getCustomSystemPrompt(runRequest), !toolsEnabled ? "No verified local execution environment is available for this turn. Respond in chat; do not perform file or terminal operations or substitute another project." : ""].filter(Boolean).join("\n"),
       );
 
@@ -941,9 +946,9 @@ export class AntigravityGateway {
       let projectedMessageCount = snapshot.messages.length +
         (containsCurrentUserMessage(snapshot, currentText) ? 1 : 2);
       let nextRunRequest = runRequest;
-      let nextPrompt = promptText;
+      let nextPrompt: string | ContentBlock[] = images.length ? buildPromptBlocks(promptText, images) : promptText;
       let promptCount = 0;
-      const completedNativeMessages: { role: "user" | "assistant"; text: string }[] = [];
+      const completedNativeMessages: { role: "user" | "assistant"; text: string; imageCount?: number }[] = [];
 
       try {
         while (!active.cancelled && promptCount < 5) {
@@ -959,7 +964,10 @@ export class AntigravityGateway {
             Boolean(hostWorker),
           );
           promptCount += 1;
-          completedNativeMessages.push({ role: "user", text: getUserText(nextRunRequest) }, { role: "assistant", text: result.assistantText });
+          completedNativeMessages.push(
+            { role: "user", text: getUserText(nextRunRequest), imageCount: promptCount === 1 ? images.length : 0 },
+            { role: "assistant", text: result.assistantText },
+          );
           projectedMessageCount += promptCount > 1 ? 2 : 0;
 
           if (result.stopReason === "cancelled" || active.cancelled || response.destroyed) break;
@@ -1037,7 +1045,7 @@ export class AntigravityGateway {
   private async streamPrompt(
     acpClient: AntigravityAcpProcess,
     active: ActiveRun,
-    prompt: string,
+    prompt: string | ContentBlock[],
     runRequest: Record<string, any>,
     modelMetadata: Record<string, any>,
     startedAt: number,
@@ -1049,7 +1057,10 @@ export class AntigravityGateway {
     const unsubscribe = acpClient.onSessionUpdate((notification) => {
       if (notification.sessionId === sessionId) queue.push(notification.update);
     });
-    const promptPromise = acpClient.prompt(sessionId, prompt);
+    const promptPromise = acpClient.prompt(sessionId, prompt).catch(error => {
+      if (Array.isArray(prompt)) throw new Error("Antigravity 未能处理这次图片请求，请检查图片格式或切换模型后重试。");
+      throw error;
+    });
     void promptPromise.then(
       () => queue.close(),
       (error) => queue.fail(error),
@@ -1149,6 +1160,10 @@ export class AntigravityGateway {
     const userMessage = isRecord(userAction?.userMessage)
       ? userAction.userMessage
       : isRecord(userAction?.user_message) ? userAction.user_message : undefined;
+    const context = userMessage?.selectedContext ?? userMessage?.selected_context;
+    if ((context?.selectedImages ?? context?.selected_images)?.length) {
+      throw new Error("请等待当前回复完成后，再单独发送图片附件。");
+    }
     const text = typeof userMessage?.text === "string" ? userMessage.text.trim() : "";
     if (userMessage && text) active.pendingInputs.push({ userMessage, text });
   }

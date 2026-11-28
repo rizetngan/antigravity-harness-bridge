@@ -20,7 +20,9 @@ export function buildContextSnapshot(
   const maxChars = options.maxChars ?? 24_000;
   const recentCount = options.recentMessages ?? 24;
   const maxMessageChars = options.maxMessageChars ?? 1_600;
-  const messages = conversation.messages.filter((message) => message.text.trim());
+  const messages = conversation.messages
+    .map(message => ({ ...message, text: visibleMessageText(message) }))
+    .filter(message => message.text.trim());
   const recent = messages.slice(-recentCount);
   const older = messages.slice(0, Math.max(0, messages.length - recent.length));
 
@@ -102,6 +104,10 @@ function renderMessage(message: CursorConversationMessage, maxChars: number): st
     ? `\n  Referenced files: ${message.fileRefs.join(", ")}`
     : "";
   return `[${role}] ${body}${files}${tools.length ? "\n  Tool results:\n" + tools.join("\n") : ""}`;
+}
+
+export function visibleMessageText(message: { text: string; imageCount?: number }): string {
+  return !message.text.trim() && message.imageCount ? "[Image attached]" : message.text;
 }
 
 function normalizeText(value: string): string {

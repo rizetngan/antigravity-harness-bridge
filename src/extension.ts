@@ -7,7 +7,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { buildLoginCommand, ensureCli, inspectCli, type CliResult } from "./cliSetup.js";
 import { AntigravityGateway } from "./gateway/AntigravityGateway.js";
-import { CursorCompatibility } from "./cursor/compat.js";
+import { CursorCompatibility, type CompatibilityState } from "./cursor/compat.js";
 import { ManagementView, VIEW_ID, type PatchState } from "./ui/ManagementView.js";
 import { actions } from "./ui/managementActions.js";
 
@@ -31,27 +31,6 @@ function createCompatibility(context: vscode.ExtensionContext, allowOriginalApp 
     recoveryPath,
     service: new CursorCompatibility(appRoot, storagePath, rendererPath, { allowOriginalApp }),
   };
-}
-
-async function readPatchState(
-  service: CursorCompatibility,
-  inspected?: Awaited<ReturnType<CursorCompatibility["anchors"]>>,
-): Promise<"enabled" | "disabled" | "partial"> {
-  const targets = inspected ?? await service.anchors();
-  if (!targets.some(target => target.kind === "desktop")) throw new Error("当前 Cursor 安装中没有找到可兼容的 Desktop Workbench 文件。");
-  const invalid = targets.filter((target) => !target.ok);
-  if (invalid.length) {
-    throw new Error(
-      "当前 Cursor Workbench 与已验证版本不兼容：" +
-      invalid.map((target) => target.file + " [" + target.anchors.filter(a => !a.ok).map(a => a.id + "=" + (a.count + a.patched)).join(", ") + "]").join("; "),
-    );
-  }
-  const patched = targets.filter((target) => target.adapter).length;
-  // Workbench-only installs from the previous candidate still route models.
-  // Report the missing provider upgrade separately from a torn Workbench patch.
-  if (targets.every(target => target.adapter || target.kind === "agent-host" || target.kind === "picker-ui")) return "enabled";
-  if (patched === 0) return "disabled";
-  return "partial";
 }
 
 function offerRestart(message: string): void {
@@ -321,9 +300,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   );
   activeGateway = gateway;
   let patch: PatchState = "checking";
+  let compatibility: CompatibilityState | undefined;
+  function updateCompatibility(state: CompatibilityState): PatchState {
+    compatibility = state;
+    const details = [...state.files, ...state.conflicts].join(", ");
+    output.appendLine("Cursor compatibility: " + state.status + (state.reason ? " (" + state.reason + ")" : "") + (details ? " · " + details : ""));
+    patch = state.status === "enabled" ? "enabled" : state.status === "overwritten_or_partial" ? "partial" :
+      state.status === "incompatible" ? "unsupported" : "disabled";
+    return patch;
+  }
+  async function readPatchState(service: CursorCompatibility) {
+    return updateCompatibility((await service.inspect()).state);
+  }
   let reload = false;
   let cli: CliResult = { status: "checking" };
-  const panel = new ManagementView(() => ({ ...gateway.panelStatus, patch, reload, cli, version: "1.3.0" }), context.asAbsolutePath("media/management.html"));
+  const panel = new ManagementView(() => ({ ...gateway.panelStatus, patch, compatibility, reload, cli, version: "1.4.0" }), context.asAbsolutePath("media/management.html"));
   let restartPending = false;
   context.subscriptions.push(vscode.commands.registerCommand(actions.reload, async () => {
     if (!reload || restartPending) return;
@@ -389,7 +380,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     return false;
   };
   const setupCommand = vscode.commands.registerCommand("antigravityCursor.setupCli", async () => {
-    if (setupPending || checking || reload || gateway.panelStatus.active || !["disabled", "enabled"].includes(patch)) return;
+    if (setupPending || checking || reload || gateway.panelStatus.active || !["disabled", "enabled", "partial"].includes(patch)) return;
     setupPending = true;
     try {
       cli = { status: "installing" }; panel.publish();
@@ -506,13 +497,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(statusCommand);
 
   const enableCommand = vscode.commands.registerCommand("antigravityCursor.enableIntegration", async () => {
-    if (setupPending || !(await requireCli())) return;
-    const confirmation = await vscode.window.showWarningMessage(
-      "启用后会备份并更新当前 Cursor 的 Workbench、适用的内置 Agent Host 资源和 product.json，用于模型接入和原生工具执行。可通过“恢复 Cursor”撤销。",
-      { modal: true },
-      "启用原生模型",
-    );
-    if (confirmation !== "启用原生模型") return;
+    if (setupPending || reload || gateway.panelStatus.active || !(await requireCli())) return;
 
     const started = performance.now();
     let account: Promise<boolean> | undefined;
@@ -523,17 +508,26 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     };
     try {
       const paths = createCompatibility(context, true);
+      const snapshot = await timed("preflight", () => paths.service.inspect());
+      const state = updateCompatibility(snapshot.state);
+      panel.publish();
+      if (state === "unsupported") throw new Error(snapshot.state.conflicts.join(", ") || "Cursor 不兼容。");
+      const action = state === "partial" ? "重新启用" : "启用原生模型";
+      if (state !== "enabled") {
+        const confirmation = await vscode.window.showWarningMessage(
+          snapshot.state.externalModified
+            ? "检测到其他插件的修改，将以共存模式叠加接入。恢复时会保留可验证的第三方修改。若对方执行重置或修复，可重新启用本插件。"
+            : "启用后会备份并更新当前 Cursor 资源以接入原生模型与工具，随时可恢复。\n\n如同时使用其他同类模型插件，建议先启用它们，最后启用 Antigravity。",
+          { modal: true }, action,
+        );
+        if (confirmation !== action) return;
+      }
       const destinations = [...paths.service.targetFiles(), path.join(paths.appRoot, "product.json")];
       const writable = await timed("write access", async () => (
         await Promise.all(destinations.filter((file, index) =>
           destinations.findIndex(other => samePath(path.dirname(file), path.dirname(other))) === index,
         ).map(canWriteDirectory))
       ).every(Boolean));
-      const inspected = await timed("preflight", async () => writable || await paths.service.hasWorkbenchRuntime()
-        ? paths.service.inspectTargets()
-        : undefined);
-      const state = inspected ? await readPatchState(paths.service, inspected) : "disabled";
-      patch = state;
       if (state === "enabled") {
         if ((await paths.service.runtimeRevisions()).agentExecUpgradeNeeded) {
           throw new Error("当前已启用模型接入。请先恢复 Cursor，再重新启用以更新原生工具执行器。");
@@ -543,17 +537,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         void vscode.window.showInformationMessage("Antigravity 原生模型接入已启用，服务已启动。");
         return;
       }
-      if (state === "partial") {
-        throw new Error("检测到不完整的 Workbench 补丁。请先执行“恢复 Cursor”，再重新启用。");
-      }
-
       const config = await timed("local gateway", () => gateway.start(false, true));
       account = timed("account catalogue", async () => (await gateway.refreshCatalogue(true)).length > 0).catch(error => {
         output.appendLine("Antigravity account not yet ready: " + (error instanceof Error ? error.message : String(error)));
         return false;
       });
       if (writable) {
-        const plan = await timed("compatibility plan", () => paths.service.plan(config, inspected));
+        const plan = await timed("compatibility plan", () => paths.service.planForEnable(config, snapshot));
         await timed("backup, install and hash verification", () => paths.service.install(plan));
         output.appendLine("Workbench compatibility installed with the current user account.");
       } else {
@@ -605,15 +595,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   const restoreCommand = vscode.commands.registerCommand("antigravityCursor.restoreCursor", async () => {
     if (setupPending) return;
-    const confirmation = await vscode.window.showWarningMessage(
-      "将使用本扩展保存的备份恢复当前 Cursor 的 Workbench、已变更的 Agent Host 资源和 product.json，移除 Antigravity 接入。Cursor 设置、项目文件和对话记录会保留。",
-      { modal: true },
-      "恢复 Cursor",
-    );
-    if (confirmation !== "恢复 Cursor") return;
-
     try {
       const paths = createCompatibility(context, true);
+      const snapshot = await paths.service.inspect();
+      const coexisting = snapshot.state.externalModified || snapshot.journal?.mode === "coexisting";
+      const confirmation = await vscode.window.showWarningMessage(
+        coexisting
+          ? "检测到其他插件的修改，本次仅摘除 Antigravity 接入并保留其他插件，完成后重启 Cursor 生效。"
+          : "将使用备份恢复 Cursor 资源并移除 Antigravity 接入。Cursor 设置、项目文件和对话记录会保留。",
+        { modal: true }, "恢复 Cursor",
+      );
+      if (confirmation !== "恢复 Cursor") return;
       const journalPath = path.join(paths.storagePath, "compatibility.json");
       let journal: { targets?: Array<{ file?: string }> } | undefined;
       try { journal = JSON.parse(await fs.readFile(journalPath, "utf8")); }
@@ -644,7 +636,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       if (await paths.service.hasInstalledMarkers()) throw new Error("Bridge modifications remain after recovery.");
       output.appendLine("Cursor Workbench restored from the verified original backup.");
       patch = await readPatchState(paths.service).catch(() => "unsupported" as const); reload = true; panel.publish();
-      offerRestart("Cursor 已恢复原版。点击重启 Cursor 使变更生效。");
+      offerRestart(coexisting ? "已移除 Antigravity 接入。点击重启 Cursor 使变更生效。" : "Cursor 已恢复原版。点击重启 Cursor 使变更生效。");
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       output.appendLine("Cursor restore failed: " + message);
@@ -707,10 +699,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     } else if (patchState === "disabled") {
       output.appendLine("Antigravity integration is not enabled.");
       output.appendLine("Run “Antigravity: Enable Native Models” to add it to Cursor's native model picker.");
-    } else {
-      output.appendLine("A partial compatibility patch was detected. Restore Cursor before enabling again.");
-      output.show(true);
-      void vscode.window.showWarningMessage("检测到不完整的 Antigravity 补丁，请先执行“恢复 Cursor”。");
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
