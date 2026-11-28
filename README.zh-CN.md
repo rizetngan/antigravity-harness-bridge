@@ -101,6 +101,41 @@ flowchart LR
 
 这不是 Cursor 分叉，也不是 OpenAI API 反向代理。项目通过版本限定的 Workbench 适配层接入 Cursor 原生 Agent；接入是用户主动启用的，并保留 Cursor 与 ACP 各自的权限边界。
 
+## 产品实机截图
+
+以下均为项目此前验收过程中留存的真实界面截图，展示已经建立的 Cursor 原生工作流；它们不是 V1.4.0 新增图片输入或重启界面的截图。
+
+<table>
+<tr>
+<td width="50%">
+<img src="docs/images/windows-native-chat.png" width="100%" alt="Windows Cursor 原生聊天与工作区">
+<p><sub><strong>Windows · 原生 Agent 工作流</strong><br>Cursor 工作区与 Antigravity 回复，直接呈现在原生聊天界面。</sub></p>
+</td>
+<td width="50%">
+<img src="docs/images/macos-native-picker.png" width="100%" alt="macOS Cursor 原生模型选择器中的 Antigravity 模型">
+<p><sub><strong>macOS · Antigravity 模型选择器</strong><br>在 Cursor 原生选择器中展示可用模型与 Thinking 深度，来自此前 V1.2.0 验收基线。</sub></p>
+</td>
+</tr>
+<tr>
+<td width="50%">
+<img src="docs/images/macos-cursor-picker.png" width="100%" alt="macOS Cursor 原生模型与 Antigravity 模型共存">
+<p><sub><strong>macOS · 原生模型共存</strong><br>Cursor 模型、Auto 与 Antigravity 模型共存于同一选择器；截图拍摄于停止 Antigravity 服务之后。</sub></p>
+</td>
+<td width="50%">
+<img src="docs/images/macos-native-chat.png" width="100%" alt="macOS Cursor 原生聊天使用 Antigravity">
+<p><sub><strong>macOS · 原生对话</strong><br>Gemini 4 Hydrogen Low 在 Cursor 原生聊天中的真实回复。</sub></p>
+</td>
+</tr>
+<tr>
+<td colspan="2" align="center">
+<img src="docs/images/macos-management.png" width="180" alt="Antigravity for Cursor 管理面板">
+<p><sub><strong>macOS · 管理面板</strong><br>服务状态、账号连接和动态发现的模型目录。</sub></p>
+</td>
+</tr>
+</table>
+
+V1.4.0 新增的图片附件透传、Antigravity 原生来源徽章和一键重启，详见[发布说明](https://github.com/rizetngan/antigravity-harness-bridge/releases/tag/v1.4.0)与[V1.4.0 验收记录](docs/validation/v1.4.0.md)。新版专属截图将在从 V1.4.0 实际界面采集后补入，不使用历史画面冒充。
+
 ## 与其他接入方式的区别
 
 | 方案 | 解决的问题 | 工作体验 |

@@ -101,6 +101,41 @@ flowchart LR
 
 This is not a Cursor fork or an OpenAI API proxy. It is an opt-in, version-aware Workbench adapter for Cursor's native Agent workflow, preserving the permission boundaries of both Cursor and ACP.
 
+## Product screenshots
+
+These are real UI captures from the project's earlier acceptance baselines. They show the native Cursor workflow already established by the project; they are not presented as screenshots of V1.4.0's newly added image-input or restart UI.
+
+<table>
+<tr>
+<td width="50%">
+<img src="docs/images/windows-native-chat.png" width="100%" alt="Windows Cursor native chat and workspace">
+<p><sub><strong>Windows · Native Agent workflow</strong><br>Cursor workspace and Antigravity response in the native chat surface.</sub></p>
+</td>
+<td width="50%">
+<img src="docs/images/macos-native-picker.png" width="100%" alt="macOS Cursor native picker showing Antigravity models">
+<p><sub><strong>macOS · Antigravity model picker</strong><br>Available Antigravity models and Thinking depth in Cursor's native picker. Earlier V1.2.0 acceptance baseline.</sub></p>
+</td>
+</tr>
+<tr>
+<td width="50%">
+<img src="docs/images/macos-cursor-picker.png" width="100%" alt="macOS Cursor native models and Antigravity models together">
+<p><sub><strong>macOS · Native model coexistence</strong><br>Cursor models, Auto and Antigravity models in the same picker; captured after stopping the Antigravity service.</sub></p>
+</td>
+<td width="50%">
+<img src="docs/images/macos-native-chat.png" width="100%" alt="macOS native Cursor chat using Antigravity">
+<p><sub><strong>macOS · Native conversation</strong><br>A real response from Gemini 4 Hydrogen Low in Cursor's native chat.</sub></p>
+</td>
+</tr>
+<tr>
+<td colspan="2" align="center">
+<img src="docs/images/macos-management.png" width="180" alt="Antigravity for Cursor management panel">
+<p><sub><strong>macOS · Management panel</strong><br>Service status, connected account and dynamically discovered model catalogue.</sub></p>
+</td>
+</tr>
+</table>
+
+V1.4.0's image attachment forwarding, native Antigravity source badge and one-click restart are documented in the [release notes](https://github.com/rizetngan/antigravity-harness-bridge/releases/tag/v1.4.0) and [validation record](docs/validation/v1.4.0.md). New-version-specific screenshots will be added after they are captured from the V1.4.0 UI.
+
 ## How it compares
 
 | Approach | What it solves | Workflow |
