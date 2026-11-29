@@ -267,3 +267,8 @@ Independently maintained by [rizetngan](https://github.com/rizetngan). Antigravi
 ## License
 
 First-party source code is licensed under [MPL-2.0](LICENSE). Original documentation text and diagrams are licensed under [CC BY 4.0](CONTENT-LICENSE). Product screenshots, logos, trademarks and third-party materials are excluded and remain with their respective rights holders. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for bundled runtime dependencies. The MPL grant applies from this source revision forward; earlier releases are not retroactively relicensed.
+
+
+## Updates
+
+The extension checks stable releases after startup and every six hours. Use the **Check for Updates** command for a manual check. Confirm installation of a checksum-verified VSIX. If native integration is active, restore it and restart Cursor first; re-enable it only after compatibility checks in the new version. The extension ID and local credentials are unchanged.

@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { registerReleaseUpdates } from "./releaseUpdate.js";
 import { execFile, spawn } from "node:child_process";
 import { promises as fs } from "node:fs";
 import { homedir } from "node:os";
@@ -314,7 +315,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   }
   let reload = false;
   let cli: CliResult = { status: "checking" };
-  const panel = new ManagementView(() => ({ ...gateway.panelStatus, patch, compatibility, reload, cli, version: "1.4.0" }), context.asAbsolutePath("media/management.html"));
+  const panel = new ManagementView(() => ({ ...gateway.panelStatus, patch, compatibility, reload, cli, version: String(context.extension.packageJSON.version) }), context.asAbsolutePath("media/management.html"));
   let restartPending = false;
   context.subscriptions.push(vscode.commands.registerCommand(actions.reload, async () => {
     if (!reload || restartPending) return;
@@ -645,6 +646,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }
   });
   context.subscriptions.push(restoreCommand);
+  registerReleaseUpdates(context, {
+    repo: "rizetngan/antigravity-harness-bridge", title: "Antigravity", command: "antigravityCursor.checkForUpdates",
+    asset: version => "antigravity-cursor-" + version + ".vsix",
+    ready: async () => {
+      const paths = createCompatibility(context, true);
+      const snapshot = await paths.service.inspect();
+      return !setupPending && !restartPending && !reload && !gateway.running &&
+        !snapshot.state.externalModified && !await paths.service.hasInstalledMarkers() && snapshot.state.status !== "overwritten_or_partial";
+    }
+  });
 
   try {
     const paths = createCompatibility(context, true);

@@ -54,6 +54,10 @@
       {
         "command": "antigravityCursor.checkCli",
         "title": "Antigravity: Check CLI"
+      },
+      {
+        "command": "antigravityCursor.checkForUpdates",
+        "title": "Antigravity: Check for Updates"
       }
     ],
     "viewsContainers": {
