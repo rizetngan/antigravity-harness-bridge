@@ -302,7 +302,7 @@ export class HostAgentPool {
     }
     this.byWorker.delete(worker.workerId);
     worker.acp.dispose();
-    await fs.rm(worker.bootstrapDir, { recursive: true, force: true }).catch(() => undefined);
+    await fs.rm(worker.bootstrapDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }).catch(() => undefined);
   }
 
   async evictIdle(): Promise<void> {

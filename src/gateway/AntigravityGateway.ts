@@ -593,7 +593,7 @@ export class AntigravityGateway {
       return this.sendJson(response, 200, {
         ok: true,
         running: this.running,
-        version: "1.4.0",
+        version: "1.4.1",
         profileId: this.profileId,
         catalogRequests: this.catalogRequestCount,
         runRequests: this.runRequestCount,

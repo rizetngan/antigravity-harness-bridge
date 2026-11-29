@@ -64,7 +64,7 @@ async function setup(t) {
     await gateway.stop().catch(() => undefined);
     gateway.dispose();
     await gateway.hostAgents.dispose();
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
   });
   let config = await gateway.start(false, true);
   let nextRun = 0;

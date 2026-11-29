@@ -165,7 +165,7 @@ export class AntigravityAcpProcess {
 
       const initialized = await connection.agent.request("initialize", {
         protocolVersion: PROTOCOL_VERSION,
-        clientInfo: { name: "antigravity-cursor", version: "1.4.0" },
+        clientInfo: { name: "antigravity-cursor", version: "1.4.1" },
         clientCapabilities: this.options.clientCapabilities ?? {
           fs: { readTextFile: true, writeTextFile: true },
           terminal: true,

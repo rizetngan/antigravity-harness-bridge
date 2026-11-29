@@ -227,7 +227,7 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
         result: {
           protocolVersion: req.params?.protocolVersion || "2024-11-05",
           capabilities: { tools: {} },
-          serverInfo: { name: "cursor-host-bridge", version: "1.4.0" },
+          serverInfo: { name: "cursor-host-bridge", version: "1.4.1" },
         },
       });
       break;
