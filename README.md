@@ -17,8 +17,12 @@ English · [简体中文](README.zh-CN.md)
 </div>
 
 <p align="center">
-<img src="docs/images/windows-3324-native-continuity.png" width="96%" alt="Real Cursor native conversation continuity on Windows">
-<br><sub>Real Cursor conversation capture from the earlier Windows 3.32.4 acceptance baseline. It illustrates the native workflow and is not presented as a V1.4.0 feature screenshot.</sub>
+<img src="docs/images/v140-readme-hero.svg" width="100%" alt="Antigravity Agent Bridge v1.4.0 architecture: Cursor native Agent connected to the official Antigravity CLI through ACP">
+</p>
+
+<p align="center">
+<img src="docs/images/v140-native-picker-badges.webp" width="48%" alt="Actual Cursor native model picker showing Antigravity model source badges in v1.4.0">
+<br><sub>Actual V1.4.0 model picker · Antigravity source badges and available model families</sub>
 </p>
 
 Antigravity Agent Bridge is a native Cursor adapter built around Google's official Antigravity CLI and Agent Client Protocol (ACP). It brings the models available to your signed-in Antigravity account into Cursor's native model picker. Antigravity handles inference and upstream Agent orchestration; Cursor remains the editor, conversation surface, native tool host, approval UI and code review experience.
