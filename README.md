@@ -8,7 +8,7 @@
 
 Native model picker · Multimodal image input · Native tool execution · Native approvals and recovery
 
-[![Release](https://img.shields.io/github/v/release/rizetngan/antigravity-harness-bridge?label=release)](https://github.com/rizetngan/antigravity-harness-bridge/releases/latest) ![Windows](https://img.shields.io/badge/Windows-x64-0078D4) ![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon-555) ![ACP](https://img.shields.io/badge/Agent%20protocol-ACP-4285F4)
+[![Release](https://img.shields.io/github/v/release/rizetngan/antigravity-harness-bridge?label=release)](https://github.com/rizetngan/antigravity-harness-bridge/releases/latest) ![Windows](https://img.shields.io/badge/Windows-x64-0078D4) ![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon-555) ![ACP](https://img.shields.io/badge/Agent%20protocol-ACP-4285F4) [![License: MPL-2.0](https://img.shields.io/badge/License-MPL--2.0-blue.svg)](LICENSE)
 
 English · [简体中文](README.zh-CN.md)
 
@@ -263,3 +263,7 @@ npm run package:vsix
 Independently maintained by [rizetngan](https://github.com/rizetngan). Antigravity and Cursor are products and services of their respective owners; this project is not affiliated with either company.
 
 [Report an issue](https://github.com/rizetngan/antigravity-harness-bridge/issues)
+
+## License
+
+First-party source code is licensed under [MPL-2.0](LICENSE). Original documentation text and diagrams are licensed under [CC BY 4.0](CONTENT-LICENSE). Product screenshots, logos, trademarks and third-party materials are excluded and remain with their respective rights holders. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for bundled runtime dependencies. The MPL grant applies from this source revision forward; earlier releases are not retroactively relicensed.
