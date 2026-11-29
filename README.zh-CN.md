@@ -17,8 +17,12 @@
 </div>
 
 <p align="center">
-<img src="docs/images/windows-3324-native-continuity.png" width="96%" alt="Windows Cursor 原生会话连续性实机画面">
-<br><sub>真实 Cursor 原生对话画面。该截图来自此前的 Windows 3.32.4 验收基线，用于展示原生会话体验，不冒充 V1.4.0 新功能截图。</sub>
+<img src="docs/images/v140-readme-hero.svg" width="100%" alt="Antigravity Agent Bridge v1.4.0 架构：Cursor 原生 Agent 通过 ACP 连接 Google 官方 Antigravity CLI">
+</p>
+
+<p align="center">
+<img src="docs/images/v140-native-picker-badges.webp" width="48%" alt="V1.4.0 Cursor 原生模型选择器，展示 Antigravity 来源标识">
+<br><sub>V1.4.0 实际模型选择器 · Antigravity 来源标识与可用模型系列</sub>
 </p>
 
 Antigravity Agent Bridge 是一个基于 Google 官方 Antigravity CLI 与 Agent Client Protocol（ACP）的 Cursor 原生适配器。它把已登录 Antigravity 账号可用的模型接入 Cursor 原生模型选择器，让 Antigravity 负责模型推理与上游 Agent，Cursor 继续负责用户熟悉的编辑器、Agent 界面、工具审批和代码审阅。
