@@ -8,7 +8,7 @@
 
 原生模型选择 · 图文多模态 · 原生工具执行 · 原生审批与恢复
 
-[![Release](https://img.shields.io/github/v/release/rizetngan/antigravity-harness-bridge?label=release)](https://github.com/rizetngan/antigravity-harness-bridge/releases/latest) ![Windows](https://img.shields.io/badge/Windows-x64-0078D4) ![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon-555) ![ACP](https://img.shields.io/badge/Agent%20protocol-ACP-4285F4)
+[![Release](https://img.shields.io/github/v/release/rizetngan/antigravity-harness-bridge?label=release)](https://github.com/rizetngan/antigravity-harness-bridge/releases/latest) ![Windows](https://img.shields.io/badge/Windows-x64-0078D4) ![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon-555) ![ACP](https://img.shields.io/badge/Agent%20protocol-ACP-4285F4) [![License: MPL-2.0](https://img.shields.io/badge/License-MPL--2.0-blue.svg)](LICENSE)
 
 简体中文 · [English](README.md)
 
@@ -263,3 +263,7 @@ npm run package:vsix
 项目由 [rizetngan](https://github.com/rizetngan) 独立维护。Antigravity 与 Cursor 属于各自的产品及服务，本项目不代表两者官方。
 
 [问题反馈](https://github.com/rizetngan/antigravity-harness-bridge/issues)
+
+## 开源许可
+
+本项目原创软件源代码采用 [MPL-2.0](LICENSE)。原创文档文字与示意图采用 [CC BY 4.0](CONTENT-LICENSE)。产品实机截图、标识、商标及第三方材料不在该内容授权范围内，仍归各自权利人所有。随扩展打包的运行时依赖见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。本次授权自当前源码修订起生效，不追溯改变此前发布版本的授权状态。
