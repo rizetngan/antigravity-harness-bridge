@@ -5,7 +5,7 @@
   "version": "1.4.1",
   "type": "module",
   "publisher": "rizetngan",
-  "license": "UNLICENSED",
+  "license": "MPL-2.0",
   "engines": {
     "vscode": "^1.85.0"
   },
@@ -120,5 +120,6 @@
     "bridge",
     "cursor",
     "vscode-extension"
-  ]
+  ],
+  "author": "Rizet Ngan"
 }
