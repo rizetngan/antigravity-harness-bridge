@@ -1,11 +1,11 @@
 import { execFile } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { ClientApp, RequestPermissionRequest, RequestPermissionResponse } from "@agentclientprotocol/sdk";
-import { AntigravityAcpProcess, type AcpClientHandlerRegistrar } from "./AntigravityAcpProcess.ts";
-import type { HostToolName } from "../core/HostToolDispatcher.ts";
+import { AntigravityAcpProcess, type AcpClientHandlerRegistrar, type AcpExit, type AntigravityAcpOptions } from "./AntigravityAcpProcess.ts";
+import type { HostToolName, HostToolTurnIdentity } from "../core/HostToolDispatcher.ts";
 import { resolveNodeExecutable } from "../platform.ts";
 
 const execFileAsync = promisify(execFile);
@@ -15,14 +15,17 @@ export const HOST_BRIDGE_MCP_SERVER_NAME = "cursor_host";
 const WORKER_IDLE_TTL_MS = 15 * 60 * 1000;
 
 export interface HostBridgeWorker {
-  readonly bindingId: string;
-  readonly bindingToken: string;
+  readonly workerId: string;
+  bindingToken: string;
+  turnBinding?: Readonly<HostToolTurnIdentity>;
+  mcpGeneration?: number;
+  sessionId?: string;
   readonly conversationId: string;
   readonly toolSignature: string;
   readonly tools: readonly HostToolName[];
   readonly acp: AntigravityAcpProcess;
   readonly bootstrapDir: string;
-  readonly warmedSessions: Set<string>;
+  readonly warmedSessions: Map<string, number>;
   activeRuns: number;
   lastUsedAt: number;
 }
@@ -132,11 +135,15 @@ export function buildHostBridgeAgentMarkdown(input: {
 
 export class HostAgentPool {
   private readonly byConversation = new Map<string, HostBridgeWorker>();
-  private readonly byBinding = new Map<string, HostBridgeWorker>();
+  private readonly byWorker = new Map<string, HostBridgeWorker>();
+  private readonly acquiring = new Map<string, Promise<HostBridgeWorker>>();
+  private disposing?: Promise<void>;
   private readonly baseDir: string;
   private readonly appRoot?: string;
   private readonly mcpScriptPath: string;
   private readonly gatewayBaseUrl: () => string;
+  private readonly dataDirectories?: AntigravityAcpOptions["dataDirectories"];
+  private readonly onExit?: (worker: HostBridgeWorker, event: AcpExit) => void;
   private sweepTimer?: ReturnType<typeof setInterval>;
 
   constructor(options: {
@@ -144,124 +151,185 @@ export class HostAgentPool {
     appRoot?: string;
     mcpScriptPath: string;
     gatewayBaseUrl: () => string;
+    dataDirectories?: AntigravityAcpOptions["dataDirectories"];
+    onExit?: (worker: HostBridgeWorker, event: AcpExit) => void;
   }) {
     this.baseDir = path.join(options.storageDirectory, "host-agents");
     this.appRoot = options.appRoot;
     this.mcpScriptPath = options.mcpScriptPath;
     this.gatewayBaseUrl = options.gatewayBaseUrl;
+    this.onExit = options.onExit;
+    this.dataDirectories = options.dataDirectories;
+  }
+
+  private ensureSweepTimer(): void {
+    if (this.sweepTimer) return;
     this.sweepTimer = setInterval(() => {
       void this.evictIdle().catch(() => undefined);
     }, 60_000);
     this.sweepTimer.unref?.();
   }
 
-  getByBinding(bindingId: string): HostBridgeWorker | undefined {
-    return this.byBinding.get(bindingId);
+  getWorker(workerId: string): HostBridgeWorker | undefined {
+    return this.byWorker.get(workerId);
   }
 
   async acquire(conversationId: string, tools: readonly HostToolName[]): Promise<HostBridgeWorker> {
-    const sorted = [...tools].sort();
-    const signature = sorted.join(",");
-    const existing = this.byConversation.get(conversationId);
-    if (existing && existing.toolSignature === signature) {
-      try {
-        await existing.acp.start();
-        existing.lastUsedAt = Date.now();
-        return existing;
-      } catch {
-        await this.destroyWorker(existing);
-      }
-    } else if (existing && existing.activeRuns === 0) {
-      await this.destroyWorker(existing);
+    if (this.disposing) throw new Error("Cursor host worker pool is stopping.");
+    if (this.acquiring.has(conversationId) || this.byConversation.get(conversationId)?.activeRuns) {
+      throw new Error("This Cursor conversation already has an active host worker turn.");
     }
+    this.ensureSweepTimer();
+    const acquisition = this.prepareWorker(conversationId, [...tools].sort());
+    this.acquiring.set(conversationId, acquisition);
+    try {
+      const worker = await acquisition;
+      if (this.disposing) throw new Error("Cursor host worker pool is stopping.");
+      worker.activeRuns = 1;
+      return worker;
+    } finally {
+      this.acquiring.delete(conversationId);
+    }
+  }
 
-    const bindingId = randomUUID();
-    const bindingToken = randomBytes(32).toString("base64url");
-    const bootstrapDir = path.join(this.baseDir, bindingId);
-    const agentDir = path.join(bootstrapDir, ".agents", "agents", HOST_BRIDGE_AGENT_NAME);
-    await fs.mkdir(agentDir, { recursive: true });
-    await initGitMarker(bootstrapDir);
+  release(worker: HostBridgeWorker): void {
+    worker.activeRuns = 0;
+    worker.lastUsedAt = Date.now();
+  }
 
-    const endpointUrl = `${this.gatewayBaseUrl()}/internal/host-tool/${encodeURIComponent(bindingId)}`;
-    const configPath = path.join(bootstrapDir, "host-tool-config.json");
-    await fs.writeFile(
-      configPath,
-      JSON.stringify({ endpoint: endpointUrl, token: bindingToken, tools: sorted }),
-      { encoding: "utf8", mode: 0o600 },
-    );
-    const agentMd = buildHostBridgeAgentMarkdown({
+  private configPath(worker: HostBridgeWorker): string {
+    return path.join(worker.bootstrapDir, "host-tool-config.json");
+  }
+
+  private configContent(worker: HostBridgeWorker): string {
+    return JSON.stringify({
+      endpoint: `${this.gatewayBaseUrl()}/internal/host-tool/${encodeURIComponent(worker.workerId)}`,
+      token: worker.bindingToken,
+      tools: worker.tools,
+      turnScoped: true,
+    });
+  }
+
+  private agentPath(worker: HostBridgeWorker): string {
+    return path.join(worker.bootstrapDir, ".agents", "agents", HOST_BRIDGE_AGENT_NAME, "agent.md");
+  }
+
+  private agentContent(worker: HostBridgeWorker): string {
+    return buildHostBridgeAgentMarkdown({
       nodePath: resolveNodeExecutable(this.appRoot),
       mcpScriptPath: this.mcpScriptPath,
-      configPath,
-      tools: sorted,
+      configPath: this.configPath(worker),
+      tools: worker.tools,
     });
-    await fs.writeFile(path.join(agentDir, "agent.md"), agentMd, { encoding: "utf8", mode: 0o600 });
+  }
 
-    let workerRef: HostBridgeWorker | undefined;
-    const handlers = new RestrictedBridgeHandlers(sorted, () => Boolean(workerRef && workerRef.activeRuns > 0));
+  private async prepareWorker(conversationId: string, tools: HostToolName[]): Promise<HostBridgeWorker> {
+    const signature = tools.join(",");
+    const existing = this.byConversation.get(conversationId);
+    if (existing?.toolSignature === signature) {
+      if (existing.acp.isRunning()) return existing;
+      const config = await fs.readFile(this.configPath(existing), "utf8").catch(() => undefined);
+      const agent = await fs.readFile(this.agentPath(existing), "utf8").catch(() => undefined);
+      if (config === this.configContent(existing) && agent === this.agentContent(existing)) {
+        // Old MCP processes must never be able to authenticate to a new ACP generation.
+        existing.bindingToken = randomBytes(32).toString("base64url");
+        try {
+          await fs.writeFile(this.configPath(existing), this.configContent(existing), { encoding: "utf8", mode: 0o600 });
+          if (this.disposing) throw new Error("Cursor host worker pool is stopping.");
+          await existing.acp.start();
+          return existing;
+        } catch (error) {
+          await this.destroyWorker(existing);
+          throw error;
+        }
+      }
+    }
+    if (existing) await this.destroyWorker(existing);
+    if (this.disposing) throw new Error("Cursor host worker pool is stopping.");
+
+    const workerId = randomUUID();
+    // agy persists the custom agent's MCP launch arguments with its session.
+    // Recreate the same config path after a stop or eviction, with fresh credentials.
+    const bootstrapKey = createHash("sha256").update(JSON.stringify([conversationId, signature])).digest("hex");
+    const bootstrapDir = path.join(this.baseDir, bootstrapKey);
+    const handlers = new RestrictedBridgeHandlers(tools, () => Boolean(worker.turnBinding));
     const acp = new AntigravityAcpProcess(handlers, {
       cwd: bootstrapDir,
+      dataDirectories: this.dataDirectories,
       agentName: HOST_BRIDGE_AGENT_NAME,
       clientCapabilities: {},
     });
-
     const worker: HostBridgeWorker = {
-      bindingId,
-      bindingToken,
+      workerId,
+      bindingToken: randomBytes(32).toString("base64url"),
       conversationId,
       toolSignature: signature,
-      tools: sorted,
+      tools,
       acp,
       bootstrapDir,
-      warmedSessions: new Set(),
+      warmedSessions: new Map(),
       activeRuns: 0,
       lastUsedAt: Date.now(),
     };
-    workerRef = worker;
+    acp.onExit((event) => {
+      this.onExit?.(worker, event);
+      worker.turnBinding = undefined;
+      worker.mcpGeneration = undefined;
+      worker.sessionId = undefined;
+      worker.warmedSessions.clear();
+    });
 
     try {
+      const agentPath = this.agentPath(worker);
+      await fs.mkdir(path.dirname(agentPath), { recursive: true, mode: 0o700 });
+      await initGitMarker(bootstrapDir);
+      await fs.writeFile(this.configPath(worker), this.configContent(worker), { encoding: "utf8", mode: 0o600 });
+      await fs.writeFile(agentPath, this.agentContent(worker), { encoding: "utf8", mode: 0o600 });
+      if (this.disposing) throw new Error("Cursor host worker pool is stopping.");
+      this.byConversation.set(conversationId, worker);
+      this.byWorker.set(workerId, worker);
       await acp.start();
+      return worker;
     } catch (error) {
-      acp.dispose();
-      await fs.rm(bootstrapDir, { recursive: true, force: true }).catch(() => undefined);
+      await this.destroyWorker(worker);
       throw error;
     }
-
-    this.byConversation.set(conversationId, worker);
-    this.byBinding.set(bindingId, worker);
-    return worker;
   }
 
-  async destroyWorker(worker: HostBridgeWorker): Promise<void> {
+  private async destroyWorker(worker: HostBridgeWorker): Promise<void> {
     if (this.byConversation.get(worker.conversationId) === worker) {
       this.byConversation.delete(worker.conversationId);
     }
-    this.byBinding.delete(worker.bindingId);
+    this.byWorker.delete(worker.workerId);
     worker.acp.dispose();
     await fs.rm(worker.bootstrapDir, { recursive: true, force: true }).catch(() => undefined);
   }
 
   async evictIdle(): Promise<void> {
     const now = Date.now();
-    for (const worker of [...this.byBinding.values()]) {
-      if (worker.activeRuns === 0 && now - worker.lastUsedAt > WORKER_IDLE_TTL_MS) {
+    for (const worker of [...this.byWorker.values()]) {
+      if (!this.acquiring.has(worker.conversationId) && worker.activeRuns === 0 &&
+          now - worker.lastUsedAt > WORKER_IDLE_TTL_MS) {
         await this.destroyWorker(worker);
       }
     }
   }
 
-  async dispose(): Promise<void> {
+  dispose(): Promise<void> {
+    if (this.disposing) return this.disposing;
     if (this.sweepTimer) {
       clearInterval(this.sweepTimer);
       this.sweepTimer = undefined;
     }
-    const workers = [...this.byBinding.values()];
-    this.byConversation.clear();
-    this.byBinding.clear();
-    for (const worker of workers) {
-      worker.acp.dispose();
-    }
-    await fs.rm(this.baseDir, { recursive: true, force: true }).catch(() => undefined);
+    const disposing = this.disposeWorkers().finally(() => { this.disposing = undefined; });
+    this.disposing = disposing;
+    return disposing;
+  }
+
+  private async disposeWorkers(): Promise<void> {
+    const acquisitions = [...this.acquiring.values()];
+    const removals = [...this.byWorker.values()].map((worker) => this.destroyWorker(worker));
+    await Promise.allSettled([...acquisitions, ...removals]);
   }
 }
 

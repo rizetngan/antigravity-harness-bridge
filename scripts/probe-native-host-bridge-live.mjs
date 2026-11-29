@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, writeFile, rm, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { AntigravityGateway } from "../src/gateway/AntigravityGateway.ts";
 import { SessionStore } from "../src/session/SessionStore.ts";
 
@@ -10,7 +11,8 @@ import { SessionStore } from "../src/session/SessionStore.ts";
 // HostAgentPool (restricted agy acp --agent cursor-host-bridge) +
 // dist/host-tool-mcp.mjs + HostToolDispatcher across:
 // 1. Multi-tool roundtrip (dirty-buffer native read + native edit + native shell rejection)
-// 2. Concurrent Project A / Project B isolation on the same shared Gateway.
+// 2. Same-conversation tool recovery after Gateway stop/start and abrupt ACP exit.
+// 3. Concurrent Project A / Project B isolation on the same shared Gateway.
 
 const output = {
   appendLine: (value) => process.stdout.write("[gateway] " + value + "\n"),
@@ -39,6 +41,13 @@ const gateway = new AntigravityGateway(
   undefined,
   undefined,
   path.resolve("dist/host-tool-mcp.mjs"),
+  {
+    directory: path.join(temp, "gateway"),
+    acpDirectories: {
+      appData: "antigravity-cli",
+      gemini: path.join(temp, "gemini"),
+    },
+  },
 );
 
 async function runTurn(config, { conversationId, model, prompt, cwd, nativeTools, onHostTool, history }) {
@@ -63,7 +72,10 @@ async function runTurn(config, { conversationId, model, prompt, cwd, nativeTools
     }),
     signal: AbortSignal.timeout(180_000),
   });
-  assert.equal(response.ok, true, "start HTTP status should be 200");
+  if (!response.ok) {
+    const body = await response.json();
+    throw new Error(body.error || `start HTTP failed: ${response.status}`);
+  }
 
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -113,11 +125,11 @@ async function runTurn(config, { conversationId, model, prompt, cwd, nativeTools
 }
 
 try {
-  const config = await gateway.start(false, true);
+  let config = await gateway.start(false, true);
   const headers = { Authorization: "Bearer " + config.token };
   const catalogRes = await fetch(config.url + "/catalog", { headers });
-  assert.equal(catalogRes.ok, true);
   const catalog = await catalogRes.json();
+  if (!catalogRes.ok) throw new Error(catalog.error || `Catalogue HTTP failed: ${catalogRes.status}`);
   const flash = catalog.models.find((m) => /flash|hydrogen/i.test(m.id)) || catalog.models[0];
   assert.ok(flash, "Need at least one available Antigravity model");
   console.log("SELECTED_MODEL:", flash.id, flash.name);
@@ -200,6 +212,65 @@ try {
   assert.equal(afterSwitch?.sessionId, beforeSwitch.sessionId, "Switching providers must keep the ACP session");
   assert.ok(continued.text.includes(cursorOnlyMarker), "The continued ACP turn must see the new Cursor-visible history");
 
+  // Use the same Cursor-visible history across both recovery boundaries.
+  const history = { source: "native-turns", totalTurns: 2, turnIndices: [1, 2], entries: [
+    { role: "user", text: multi.checkpoint.userMessage.text.slice(0, 6000) },
+    { role: "assistant", text: multi.checkpoint.steps.at(-1).assistantMessage.text.slice(0, 6000) },
+    { role: "user", text: "Set the test marker." },
+    { role: "assistant", text: cursorOnlyMarker },
+  ] };
+  function appendHistory(turn) {
+    history.totalTurns += 1;
+    history.turnIndices.push(history.totalTurns);
+    history.entries.push(
+      { role: "user", text: turn.checkpoint.userMessage.text.slice(0, 6000) },
+      { role: "assistant", text: turn.checkpoint.steps.at(-1).assistantMessage.text.slice(0, 6000) },
+    );
+  }
+  appendHistory(continued);
+
+  async function checkRecovery(scenario) {
+    const result = await runTurn(config, {
+      conversationId: multiConversation, model: flash, cwd: projA, nativeTools: multiTools, history,
+      prompt: "Call the cursor_host read_file tool now on notes.txt, then repeat its exact returned text. A current tool call is required even if you already know the file.",
+      onHostTool: async ({ tool, args }) => {
+        assert.equal(tool, "read_file");
+        assert.equal(args.path, path.join(projA, "notes.txt"));
+        return { ok: true, text: editorA };
+      },
+    });
+    assert.ok(result.hostCalls.some(call => call.tool === "read_file"));
+    assert.ok(result.text.includes(editorA));
+    appendHistory(result);
+    const worker = gateway.hostAgents.byConversation.get(multiConversation);
+    const persisted = await new SessionStore(sessionDirectory).get(multiConversation);
+    assert.equal(worker.warmedSessions.get(persisted.sessionId), worker.acp.getGeneration());
+    console.log("LIVE_RECOVERY_PASS", JSON.stringify({
+      scenario, conversationId: multiConversation.slice(0, 12), sessionId: persisted.sessionId.slice(0, 12),
+      generation: worker.acp.getGeneration(), hostCalls: result.hostCalls.map(call => call.tool),
+    }));
+    return worker;
+  }
+
+  await gateway.stop();
+  config = await gateway.start(false, true);
+  const restartedWorker = await checkRecovery("service_stop_start");
+  const generation = restartedWorker.acp.getGeneration();
+  const pid = restartedWorker.acp.getProcessId();
+  assert.ok(pid, "The live ACP child must have a PID");
+  let unsubscribe;
+  const exited = new Promise(resolve => { unsubscribe = restartedWorker.acp.onExit(resolve); });
+  try {
+    process.kill(pid, "SIGKILL");
+    await Promise.race([exited, delay(10_000, undefined, { ref: false }).then(() => assert.fail("ACP did not exit"))]);
+  } finally {
+    unsubscribe();
+  }
+  assert.equal(restartedWorker.warmedSessions.size, 0);
+  const recoveredWorker = await checkRecovery("acp_sigkill");
+  assert.equal(recoveredWorker, restartedWorker);
+  assert.equal(recoveredWorker.acp.getGeneration(), generation + 1);
+
   // 2. Concurrent Project A + Project B isolation on the SAME shared Gateway!
   const [resA, resB] = await Promise.all([
     runTurn(config, {
@@ -237,6 +308,7 @@ try {
     providerSwitchResumedSession: true,
   }));
 } finally {
+  await gateway.stop().catch(() => undefined);
   gateway.dispose();
   await rm(temp, { recursive: true, force: true, maxRetries: 4, retryDelay: 250 }).catch(() => undefined);
 }

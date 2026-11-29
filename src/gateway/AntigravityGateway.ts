@@ -1,4 +1,4 @@
-import * as vscode from "vscode";
+import type * as vscode from "vscode";
 import { sessionWorkspace, workspaceIdentity, type SessionWorkspace } from "./workspacePolicy.js";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -8,10 +8,10 @@ import { homedir } from "node:os";
 import { isCursorResources, platformPaths, pathIdentity, samePath } from "../platform.ts";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { AntigravityAcpProcess, type AntigravityCatalogue } from "../acp/AntigravityAcpProcess.js";
+import { AntigravityAcpProcess, type AntigravityCatalogue, type AntigravityAcpOptions } from "../acp/AntigravityAcpProcess.js";
 import { AcpClientHandlers } from "../acp/AcpClientHandlers.js";
 import { HostAgentPool, HOST_BRIDGE_MCP_SERVER_NAME, type HostBridgeWorker } from "../acp/HostAgentPool.ts";
-import { HostToolDispatcher, HOST_TOOL_NAMES, normalizeHostTools, type HostToolOutcome } from "../core/HostToolDispatcher.ts";
+import { HostToolDispatcher, HOST_TOOL_NAMES, isHostToolName, normalizeHostTools, type HostToolOutcome } from "../core/HostToolDispatcher.ts";
 import { buildCursorModelDefinitions, resolveAcpModelSelection } from "../catalog/modelCatalog.js";
 import { CursorConversationReader, type CursorConversationSnapshot } from "../context/CursorConversationReader.js";
 import { buildContextSnapshot } from "../context/ContextSnapshot.js";
@@ -51,6 +51,7 @@ interface ActiveRun {
   sessionId: string;
   acp: AntigravityAcpProcess;
   cancelled: boolean;
+  delegatedHostTools: boolean;
   pendingInputs: Array<{ userMessage: Record<string, any>; text: string }>;
   pendingHostTools: Map<string, PendingHostTool>;
   nativeToolSteps: Map<string, Record<string, any>>;
@@ -104,7 +105,7 @@ class AsyncQueue<T> implements AsyncIterable<T> {
 }
 
 export class AntigravityGateway {
-  private acp = new AntigravityAcpProcess(new AcpClientHandlers());
+  private readonly acp: AntigravityAcpProcess;
   private readonly hostTools = new HostToolDispatcher();
   private readonly hostAgents: HostAgentPool;
   private readonly reader: CursorConversationReader;
@@ -147,13 +148,18 @@ export class AntigravityGateway {
     appRoot?: string,
     onRemoteStop?: () => Promise<void>,
     mcpScriptPath?: string,
+    isolatedProbe?: { directory: string; acpDirectories: AntigravityAcpOptions["dataDirectories"] },
   ) {
     this.onRemoteStop = onRemoteStop;
     this.appRoot = appRoot;
     this.output = output;
     const location = gatewayLocation(platformPaths().support, appRoot);
-    this.storageDirectory = location.directory;
-    this.port = location.port;
+    this.storageDirectory = isolatedProbe?.directory ?? location.directory;
+    this.acp = new AntigravityAcpProcess(new AcpClientHandlers(), { dataDirectories: isolatedProbe?.acpDirectories });
+    this.acp.onExit(({ generation, reason }) => {
+      this.hostDiagnostic("acp", reason === "disposed" ? "acp_disposed" : "acp_exited", { acpGeneration: generation });
+    });
+    this.port = isolatedProbe ? 0 : location.port;
     this.reader = new CursorConversationReader(profileStorage ? path.join(path.dirname(profileStorage), "state.vscdb") : path.join(location.directory, "state.vscdb"));
     this.profileId = profileStorage ? createHash("sha256").update(pathIdentity(profileStorage)).digest("hex").slice(0, 20) : "probe";
     this.sessions = new SessionStore(profileStorage ? path.join(profileStorage, "acp-sessions") : this.storageDirectory);
@@ -162,6 +168,15 @@ export class AntigravityGateway {
       appRoot: this.appRoot,
       mcpScriptPath: mcpScriptPath ?? resolveDefaultMcpScriptPath(),
       gatewayBaseUrl: () => `http://${HOST}:${this.port}`,
+      dataDirectories: isolatedProbe?.acpDirectories,
+      onExit: (worker, { generation, reason }) => {
+        this.hostDiagnostic("acp", reason === "disposed" ? "acp_disposed" : "acp_exited", {
+          conversationId: worker.conversationId,
+          sessionId: worker.sessionId,
+          bindingId: worker.turnBinding?.bindingId,
+          acpGeneration: generation,
+        });
+      },
     });
   }
 
@@ -212,6 +227,7 @@ export class AntigravityGateway {
       if (this.running) throw new Error("Shared service has not stopped.");
       return;
     }
+    if (this.stopping) throw new Error("Antigravity service is already stopping or reconnecting.");
     if (this.activeRuns.size || this.preparingRuns) throw new Error("Finish or cancel the current Antigravity task first.");
     this.stopping = true;
     try {
@@ -220,7 +236,6 @@ export class AntigravityGateway {
       if (this.catalogueRefreshPromise) await this.catalogueRefreshPromise.catch(() => undefined);
       await this.hostAgents.dispose();
       this.acp.dispose();
-      this.acp = new AntigravityAcpProcess(new AcpClientHandlers());
       this.catalogue = undefined;
       this.models = [];
       this.catalogueError = undefined;
@@ -317,6 +332,11 @@ export class AntigravityGateway {
           this.port = address.port;
           this.output.appendLine("Preferred local port occupied; assigned an available port for the new integration.");
         }
+        if (this.port === 0) {
+          const address = server.address();
+          if (!address || typeof address === "string") throw new Error("Unable to obtain the isolated gateway port.");
+          this.port = address.port;
+        }
         // On ownership transfer, read the last explicit user intent. Do not
         // rewrite it or turn a paused integration back on.
         if (preserveIntent) paused = await this.isPaused();
@@ -357,7 +377,12 @@ export class AntigravityGateway {
     const refresh = (async () => {
       try {
         const cwd = defaultWorkspaceDirectory();
-        await this.acp.start();
+        try {
+          await this.acp.start();
+        } catch (error) {
+          this.hostDiagnostic("acp", "acp_not_started", { acpGeneration: this.acp.getGeneration() });
+          throw error;
+        }
         const catalogue = await this.acp.getCatalogue(cwd);
         const models = buildCursorModelDefinitions(catalogue);
         this.catalogue = catalogue;
@@ -397,18 +422,19 @@ export class AntigravityGateway {
     if (this.activeRuns.size || this.preparingRuns) {
       throw new Error("Antigravity 正在执行任务，请等待当前任务结束后再重新连接。");
     }
-    if (this.catalogueRefreshPromise) {
-      await this.catalogueRefreshPromise.catch(() => undefined);
+    this.stopping = true;
+    try {
+      if (this.catalogueRefreshPromise) await this.catalogueRefreshPromise.catch(() => undefined);
+      await this.hostAgents.dispose();
+      this.acp.dispose();
+      this.catalogue = undefined;
+      this.models = [];
+      this.catalogueError = undefined;
+      this.catalogueRetryAt = 0;
+      this.lastCatalogErrorLoggedAt = 0;
+    } finally {
+      this.stopping = false;
     }
-
-    await this.hostAgents.dispose();
-    this.acp.dispose();
-    this.acp = new AntigravityAcpProcess(new AcpClientHandlers());
-    this.catalogue = undefined;
-    this.models = [];
-    this.catalogueError = undefined;
-    this.catalogueRetryAt = 0;
-    this.lastCatalogErrorLoggedAt = 0;
     return this.refreshCatalogue(true);
   }
 
@@ -556,32 +582,9 @@ export class AntigravityGateway {
     }
 
     const url = new URL(request.url ?? "/", `http://${HOST}`);
-    const internalMatch = /^\/internal\/host-tool\/([^/]+)$/.exec(url.pathname);
+    const internalMatch = /^\/internal\/host-tool\/([^/]+)(\/ready)?$/.exec(url.pathname);
     if (internalMatch) {
-      if (request.method !== "POST") {
-        this.sendJson(response, 405, { error: "Method not allowed" });
-        return;
-      }
-      const bindingId = decodeURIComponent(internalMatch[1]);
-      const worker = this.hostAgents.getByBinding(bindingId);
-      if (!worker || request.headers.authorization !== `Bearer ${worker.bindingToken}`) {
-        this.sendJson(response, 401, { error: "Unauthorized host tool binding." });
-        return;
-      }
-      try {
-        const body = await this.readJsonBody(request);
-        const callId = randomUUID();
-        const outcome = await this.hostTools.invoke(bindingId, callId, body.tool, body.args);
-        this.sendJson(response, 200, {
-          ok: outcome.ok,
-          text: outcome.text,
-          result: outcome.result,
-          error: outcome.error,
-          rejected: outcome.rejected,
-        });
-      } catch (error) {
-        this.sendJson(response, 200, { ok: false, error: safeError(error) });
-      }
+      await this.handleHostTool(request, response, internalMatch[1], Boolean(internalMatch[2]));
       return;
     }
 
@@ -699,15 +702,7 @@ export class AntigravityGateway {
       }
       if (action === "cancel") {
         const run = this.activeRuns.get(runId);
-        if (run && !run.cancelled) {
-          run.cancelled = true;
-          run.cancelController.abort();
-          for (const pending of run.pendingHostTools.values()) {
-            pending.reject(new Error("Cursor turn cancelled."));
-          }
-          run.pendingHostTools.clear();
-          await run.acp.cancel(run.sessionId).catch(() => undefined);
-        }
+        if (run) this.cancelRun(run);
         this.sendJson(response, 200, { cancelled: Boolean(run) });
         return;
       }
@@ -717,7 +712,7 @@ export class AntigravityGateway {
         /authentication required|please sign in|not signed in/i.test(message) &&
         Date.now() - this.lastCatalogErrorLoggedAt < 30_000;
       if (!repeatedCatalogueAuthFailure) {
-        this.output.appendLine(`Gateway request failed: ${message}`);
+        this.output.appendLine("Antigravity gateway request failed.");
         if (url.pathname === "/catalog" && /authentication required|please sign in|not signed in/i.test(message)) {
           this.lastCatalogErrorLoggedAt = Date.now();
         }
@@ -728,6 +723,90 @@ export class AntigravityGateway {
         response.end();
       }
     }
+  }
+
+  private async handleHostTool(request: IncomingMessage, response: ServerResponse, workerId: string, ready: boolean): Promise<void> {
+    const worker = this.hostAgents.getWorker(workerId);
+    const generation = worker?.acp.getGeneration();
+    const token = worker?.bindingToken;
+    const identity = worker?.turnBinding;
+    const context = { conversationId: worker?.conversationId, ...identity, acpGeneration: generation };
+    if (!worker || !worker.acp.isRunning() || request.headers.authorization !== `Bearer ${token}`) {
+      this.hostDiagnostic("tool", "binding_expired", context);
+      this.sendJson(response, 401, { error: "binding_expired: Unauthorized host tool worker." });
+      return;
+    }
+    let tool: unknown;
+    try {
+      if (ready && request.method === "POST") {
+        const body = await this.readJsonBody(request);
+        if (worker.bindingToken !== token || !worker.acp.isRunning(generation)) {
+          this.sendJson(response, 409, { error: "binding_expired: ACP process changed." });
+          return;
+        }
+        const tools = normalizeHostTools(body.tools).sort();
+        if (!Array.isArray(body.tools) || body.tools.length !== worker.tools.length || tools.join(",") !== worker.toolSignature) {
+          this.hostDiagnostic("mcp", "mcp_start_failed", context);
+          this.sendJson(response, 400, { error: "mcp_start_failed: Unexpected Cursor MCP tool list." });
+          return;
+        }
+        worker.mcpGeneration = generation;
+        this.sendJson(response, 200, { ready: true });
+        return;
+      }
+      if (!identity || !this.hostTools.getBinding(identity.bindingId)) {
+        this.hostDiagnostic("tool", "binding_expired", context);
+        this.sendJson(response, 409, { error: "binding_expired: No active Cursor turn for this host tool binding." });
+        return;
+      }
+      if (!ready && request.method === "GET") {
+        this.sendJson(response, 200, { bindingId: identity.bindingId });
+        return;
+      }
+      if (ready || request.method !== "POST") {
+        this.sendJson(response, 405, { error: "Method not allowed" });
+        return;
+      }
+      if (request.headers["x-antigravity-turn-binding"] !== identity.bindingId) {
+        this.hostDiagnostic("tool", "binding_expired", context);
+        this.sendJson(response, 409, { error: "binding_expired: Cursor turn binding is no longer active." });
+        return;
+      }
+      const body = await this.readJsonBody(request);
+      tool = body.tool;
+      const outcome = await this.hostTools.invoke(identity.bindingId, randomUUID(), tool, body.args);
+      this.hostDiagnostic("tool", outcome.ok ? "tool_succeeded" : outcome.rejected ? "cursor_permission_denied" : "host_tool_failed", { ...context, tool });
+      this.sendJson(response, 200, {
+        ok: outcome.ok,
+        text: outcome.text,
+        result: outcome.result,
+        error: outcome.error,
+        rejected: outcome.rejected,
+      });
+    } catch (error) {
+      const expired = identity && !this.hostTools.getBinding(identity.bindingId);
+      const reason = expired ? "binding_expired" : ready ? "mcp_start_failed" : "host_tool_failed";
+      this.hostDiagnostic(ready ? "mcp" : "tool", reason, { ...context, tool });
+      this.sendJson(response, ready ? 400 : 200, { ok: false, error: `${reason}: ${safeError(error)}` });
+    }
+  }
+
+  private hostDiagnostic(stage: string, reason: string, context: {
+    conversationId?: string;
+    sessionId?: string;
+    bindingId?: string;
+    acpGeneration?: number;
+    tool?: unknown;
+  } = {}, capabilities?: Record<string, unknown>): void {
+    this.output.appendLine(JSON.stringify({
+      stage, reason,
+      conversationId: context.conversationId?.slice(0, 12) ?? null,
+      sessionId: context.sessionId?.slice(0, 12) ?? null,
+      bindingId: context.bindingId?.slice(0, 12) ?? null,
+      acpGeneration: context.acpGeneration ?? null,
+      tool: isHostToolName(context.tool) ? context.tool : null,
+      ...capabilities,
+    }));
   }
 
   private setCorsHeaders(response: ServerResponse, request: IncomingMessage): void {
@@ -770,8 +849,36 @@ export class AntigravityGateway {
     const images = validatePromptImages(body.images);
     const modelId = getSelectedModelId(runRequest);
 
+    const workspace = await sessionWorkspace(body.execution, path.join(this.storageDirectory, "chat-only"));
+    const { cwd, toolsEnabled, kind } = workspace;
+    const capabilities = body.hostCapabilities;
+    const advertisedHostTools = normalizeHostTools(capabilities?.nativeTools ?? capabilities?.availableTools);
+    if (capabilities?.isLocal === true && capabilities.hasResourceAccessor === true && body.execution?.kind === "local") {
+      const missingRequired = [
+        !advertisedHostTools.includes("read_file") && "read_file",
+        !advertisedHostTools.includes("write_file") && !advertisedHostTools.includes("edit_file") && "write_file/edit_file",
+        !advertisedHostTools.includes("run_terminal_command") && "run_terminal_command",
+        !advertisedHostTools.includes("list_directory") && "list_directory",
+      ].filter(Boolean);
+      const providerPresent = capabilities.providerPresent === true;
+      if (!providerPresent || missingRequired.length) {
+        const reason = providerPresent ? "native_executors_missing" : "provider_unregistered";
+        this.hostDiagnostic("native_discovery", reason, { conversationId }, {
+          providerPresent, isLocal: true, hasResourceAccessor: true,
+          availableTools: advertisedHostTools, missingRequired,
+          missingOptional: (["grep_search", "read_lints", "delete_file"] as const).filter(tool => !advertisedHostTools.includes(tool)),
+        });
+        throw new Error(`${reason}: Cursor native executors are unavailable. Missing: ${missingRequired.join(", ") || "AgentExecProvider"}.`);
+      }
+      if (!toolsEnabled) throw new Error("Cursor native tool delegation requires a verified local workspace.");
+    }
     if (!this.catalogue) await this.refreshCatalogue();
-    await this.acp.start();
+    try {
+      await this.acp.start();
+    } catch (error) {
+      this.hostDiagnostic("acp", "acp_not_started", { conversationId, acpGeneration: this.acp.getGeneration() });
+      throw error;
+    }
     const model = this.models.find((item) =>
       item.id === modelId || item.variants.some((variant) => variant.id === modelId),
     );
@@ -785,27 +892,41 @@ export class AntigravityGateway {
       try {
         snapshot = this.reader.readConversation(conversationId);
       } catch (error) {
-        this.output.appendLine(`Cursor context snapshot unavailable: ${safeError(error)}`);
+        this.output.appendLine("Cursor context snapshot unavailable.");
       }
     }
 
-    const workspace = await sessionWorkspace(body.execution, path.join(this.storageDirectory, "chat-only"));
-    const { cwd, toolsEnabled, kind } = workspace;
     if (!toolsEnabled) await fs.mkdir(cwd, { recursive: true });
-
-    const advertisedHostTools = normalizeHostTools(body.hostCapabilities?.nativeTools);
     const useHostTools = toolsEnabled && advertisedHostTools.length > 0;
+    const controller = new AbortController();
     let hostWorker: HostBridgeWorker | undefined;
-    let acpClient: AntigravityAcpProcess = this.acp;
-    if (useHostTools) {
-      hostWorker = await this.hostAgents.acquire(conversationId, advertisedHostTools);
-      hostWorker.activeRuns += 1;
-      hostWorker.lastUsedAt = Date.now();
-      acpClient = hostWorker.acp;
-    }
+    let active: ActiveRun | undefined;
+    const streamClosed = () => {
+      if (response.writableEnded) return;
+      controller.abort();
+      if (active) this.cancelRun(active);
+      else hostWorker?.acp.dispose();
+    };
+    response.once("close", streamClosed);
 
-    let closeHostBinding: (() => void) | undefined;
+    let unsubscribeExit: (() => void) | undefined;
     try {
+      if (this.disposed || response.destroyed) throw new Error("Cursor turn stream closed.");
+      if (useHostTools) {
+        try {
+          hostWorker = await this.hostAgents.acquire(conversationId, advertisedHostTools);
+        } catch {
+          this.hostDiagnostic("worker", "host_worker_failed", { conversationId });
+          this.hostDiagnostic("acp", "acp_not_started", { conversationId });
+          throw new Error("host_worker_failed: Unable to start the restricted Cursor ACP worker.");
+        }
+      }
+      controller.signal.throwIfAborted();
+      const acpClient = hostWorker?.acp ?? this.acp;
+      const acpGeneration = acpClient.getGeneration();
+      unsubscribeExit = acpClient.onExit(({ generation }) => {
+        if (generation === acpGeneration) controller.abort();
+      });
       let stored = await this.sessions.get(conversationId);
       const nativeDelta = nativeHistory && stored ? nativeHistoryDelta(nativeHistory, stored) : undefined;
       if (stored && (nativeHistory
@@ -823,29 +944,49 @@ export class AntigravityGateway {
           hostWorker ? `native host tools: ${advertisedHostTools.join(",")}` : "chat/standard ACP"
         })`,
       );
-      const session = await this.ensureSession(acpClient, conversationId, workspace, stored);
-      const selection = resolveAcpModelSelection(model, getThinkingEffort(runRequest));
-      await acpClient.setConfigOption(session.sessionId, "model", selection.model);
-      if (selection.thoughtLevel) {
-        await acpClient.setConfigOption(session.sessionId, "thought_level", selection.thoughtLevel);
+      const canRestore = stored && samePath(stored.cwd, cwd) && stored.workspaceIdentity === workspaceIdentity(workspace);
+      if (hostWorker?.sessionId && (!canRestore || hostWorker.sessionId !== stored?.sessionId)) {
+        const retiredSessionId = hostWorker.sessionId;
+        hostWorker.sessionId = undefined;
+        hostWorker.warmedSessions.delete(retiredSessionId);
+        await acpClient.closeSession(retiredSessionId).catch(() => undefined);
       }
-
+      let session = await this.ensureSession(
+        acpClient, conversationId, workspace, canRestore ? stored : undefined, controller.signal, hostWorker?.sessionId,
+      );
+      if (hostWorker) hostWorker.sessionId = session.sessionId;
+      const selection = resolveAcpModelSelection(model, getThinkingEffort(runRequest));
       const requestedMode = getRequestedMode(runRequest);
       const mode = requestedMode === 3 && this.catalogue?.modeOptions.includes("plan")
         ? "plan"
         : this.catalogue?.defaultMode;
-      if (mode && this.catalogue?.modeOptions.includes(mode)) {
-        await acpClient.setConfigOption(session.sessionId, "mode", mode);
-      }
 
-      // agy acp 1.5.x lazily initializes agent.md mcpServers during the first
-      // session/prompt turn, so eager MCP tools only enter the model's tool
-      // declarations starting on the next turn. Run a tiny silent warmup turn
-      // once per new host-tool session so the user's first message immediately
-      // has all cursor_host native tools declared.
-      if (hostWorker && !hostWorker.warmedSessions.has(session.sessionId)) {
-        await acpClient.prompt(session.sessionId, "Session initialized. Reply with OK.");
-        hostWorker.warmedSessions.add(session.sessionId);
+      const configureSession = async (sessionId: string) => {
+        await acpClient.setConfigOption(sessionId, "model", selection.model);
+        if (selection.thoughtLevel) {
+          await acpClient.setConfigOption(sessionId, "thought_level", selection.thoughtLevel);
+        }
+        if (mode && this.catalogue?.modeOptions.includes(mode)) {
+          await acpClient.setConfigOption(sessionId, "mode", mode);
+        }
+        controller.signal.throwIfAborted();
+      };
+      await configureSession(session.sessionId);
+      if (hostWorker && !(await this.warmHostSession(hostWorker, session.sessionId, controller.signal))) {
+        if (session.isNew) {
+          throw new Error("mcp_start_failed: The cursor_host MCP server did not register its tools. Retry this turn.");
+        }
+        // Older persisted agy sessions can contain obsolete MCP launch paths.
+        this.hostDiagnostic("acp", "acp_session_restore_failed", { conversationId, sessionId: session.sessionId, acpGeneration });
+        await acpClient.closeSession(session.sessionId).catch(() => undefined);
+        await this.sessions.delete(conversationId);
+        controller.signal.throwIfAborted();
+        session = { sessionId: (await acpClient.createSession(cwd, workspace.roots)).sessionId, isNew: true };
+        hostWorker.sessionId = session.sessionId;
+        await configureSession(session.sessionId);
+        if (!(await this.warmHostSession(hostWorker, session.sessionId, controller.signal))) {
+          throw new Error("mcp_start_failed: The cursor_host MCP server did not register its tools. Retry this turn.");
+        }
       }
 
       const visibleDelta = session.isNew
@@ -875,43 +1016,35 @@ export class AntigravityGateway {
         [getCustomSystemPrompt(runRequest), !toolsEnabled ? "No verified local execution environment is available for this turn. Respond in chat; do not perform file or terminal operations or substitute another project." : ""].filter(Boolean).join("\n"),
       );
 
-      const active: ActiveRun = {
+      const run: ActiveRun = {
         sessionId: session.sessionId,
         acp: acpClient,
         cancelled: false,
         pendingInputs: [],
         pendingHostTools: new Map(),
         nativeToolSteps: new Map(),
-        cancelController: new AbortController(),
+        cancelController: controller,
+        delegatedHostTools: Boolean(hostWorker),
       };
-      response.on("close", () => {
-        if (!response.writableEnded && !active.cancelled) {
-          active.cancelled = true;
-          active.cancelController.abort();
-          for (const pending of active.pendingHostTools.values()) {
-            pending.reject(new Error("Cursor turn stream closed."));
-          }
-          active.pendingHostTools.clear();
-          void active.acp.cancel(active.sessionId).catch(() => undefined);
-        }
-      });
+      active = run;
 
-      if (hostWorker) {
-        closeHostBinding = this.hostTools.bind(
-          { runId, conversationId, sessionId: session.sessionId, bindingId: hostWorker.bindingId },
+      const bindHostTurn = (worker: HostBridgeWorker) => {
+        const identity = { runId, conversationId, sessionId: session.sessionId, bindingId: randomUUID() };
+        const close = this.hostTools.bind(
+          identity,
           workspace,
           advertisedHostTools,
           (invocation, signal) => new Promise<HostToolOutcome>((resolve, reject) => {
-            if (signal.aborted || active.cancelled || response.destroyed || response.writableEnded) {
+            if (signal.aborted || run.cancelled || response.destroyed || response.writableEnded) {
               reject(new Error("Cursor turn cancelled or closed."));
               return;
             }
             const onAbort = () => {
-              active.pendingHostTools.delete(invocation.callId);
+              run.pendingHostTools.delete(invocation.callId);
               reject(new Error("Cursor turn cancelled."));
             };
             signal.addEventListener("abort", onAbort, { once: true });
-            active.pendingHostTools.set(invocation.callId, {
+            run.pendingHostTools.set(invocation.callId, {
               resolve: (outcome) => {
                 signal.removeEventListener("abort", onAbort);
                 resolve(outcome);
@@ -929,11 +1062,16 @@ export class AntigravityGateway {
               },
             });
           }),
-          active.cancelController.signal,
+          controller.signal,
         );
-      }
+        worker.turnBinding = identity;
+        return () => {
+          close();
+          if (worker.turnBinding === identity) worker.turnBinding = undefined;
+        };
+      };
 
-      this.activeRuns.set(runId, active);
+      this.activeRuns.set(runId, run);
       response.writeHead(200, {
         "Content-Type": "application/x-ndjson; charset=utf-8",
         "Cache-Control": "no-cache, no-transform",
@@ -951,18 +1089,17 @@ export class AntigravityGateway {
       const completedNativeMessages: { role: "user" | "assistant"; text: string; imageCount?: number }[] = [];
 
       try {
-        while (!active.cancelled && promptCount < 5) {
-          const startedAt = Date.now();
-          const result = await this.streamPrompt(
-            acpClient,
-            active,
-            nextPrompt,
-            nextRunRequest,
-            modelMetadata,
-            startedAt,
-            response,
-            Boolean(hostWorker),
-          );
+        while (!run.cancelled && promptCount < 5) {
+          controller.signal.throwIfAborted();
+          const closeHostBinding = hostWorker ? bindHostTurn(hostWorker) : undefined;
+          let result;
+          try {
+            result = await this.streamPrompt(
+              acpClient, run, nextPrompt, nextRunRequest, modelMetadata, Date.now(), response, Boolean(hostWorker),
+            );
+          } finally {
+            closeHostBinding?.();
+          }
           promptCount += 1;
           completedNativeMessages.push(
             { role: "user", text: getUserText(nextRunRequest), imageCount: promptCount === 1 ? images.length : 0 },
@@ -970,9 +1107,10 @@ export class AntigravityGateway {
           );
           projectedMessageCount += promptCount > 1 ? 2 : 0;
 
-          if (result.stopReason === "cancelled" || active.cancelled || response.destroyed) break;
+          if (result.stopReason === "cancelled") this.cancelRun(run);
+          if (run.cancelled || response.destroyed) break;
           await delay(IDLE_INPUT_WINDOW_MS);
-          const followup = active.pendingInputs.shift();
+          const followup = run.pendingInputs.shift();
           if (!followup) break;
 
           nextRunRequest = {
@@ -982,7 +1120,8 @@ export class AntigravityGateway {
           nextPrompt = followup.text;
         }
 
-        if (!active.cancelled && !response.destroyed) {
+        if (!run.cancelled && !response.destroyed) {
+          if (!acpClient.isRunning(acpGeneration)) throw new Error("acp_exited: Antigravity ACP disconnected. Retry this turn.");
           const record: CursorAcpSessionRecord = {
             composerId: conversationId,
             sessionId: session.sessionId,
@@ -999,45 +1138,81 @@ export class AntigravityGateway {
           response.end();
         }
       } catch (error) {
-        const message = safeError(error);
-        this.output.appendLine(`Antigravity turn failed: ${message}`);
-        if (!response.destroyed && !response.writableEnded) {
+        const message = acpClient.isRunning(acpGeneration)
+          ? safeError(error) : "acp_exited: Antigravity ACP disconnected. Retry this turn.";
+        if (!run.cancelled) this.hostDiagnostic("turn", "acp_turn_failed", { conversationId, sessionId: session.sessionId, acpGeneration });
+        if (!run.cancelled && !response.destroyed && !response.writableEnded) {
           this.writeNdjson(response, { error: message });
           response.end();
         }
       } finally {
-        active.cancelController.abort();
-        for (const pending of active.pendingHostTools.values()) {
+        controller.abort();
+        for (const pending of run.pendingHostTools.values()) {
           pending.reject(new Error("Cursor turn ended."));
         }
-        active.pendingHostTools.clear();
+        run.pendingHostTools.clear();
         this.activeRuns.delete(runId);
+        if (run.cancelled && !response.destroyed && !response.writableEnded) response.end();
       }
     } finally {
-      closeHostBinding?.();
+      response.off("close", streamClosed);
+      unsubscribeExit?.();
       if (hostWorker) {
-        hostWorker.activeRuns = Math.max(0, hostWorker.activeRuns - 1);
-        hostWorker.lastUsedAt = Date.now();
+        if (controller.signal.aborted && response.destroyed && !response.writableEnded) hostWorker.acp.dispose();
+        this.hostAgents.release(hostWorker);
       }
     }
+  }
+
+  private async warmHostSession(worker: HostBridgeWorker, sessionId: string, signal: AbortSignal): Promise<boolean> {
+    const { acp, conversationId } = worker;
+    const acpGeneration = acp.getGeneration();
+    const diagnostic = { conversationId, sessionId, acpGeneration };
+    if (worker.warmedSessions.get(sessionId) === acpGeneration) return true;
+    // agy 1.5.x starts agent.md MCP servers on the first prompt. Eager tools
+    // enter the model's tool list only on the following prompt.
+    try {
+      const warmup = await acp.prompt(sessionId, "Session initialized. Reply with OK.");
+      if (warmup.stopReason !== "end_turn" || !acp.isRunning(acpGeneration) || signal.aborted) {
+        throw new Error("ACP warmup did not complete.");
+      }
+    } catch {
+      this.hostDiagnostic("mcp", "mcp_warmup_failed", diagnostic);
+      throw new Error("mcp_warmup_failed: The Cursor MCP initialization prompt did not complete. Retry this turn.");
+    }
+    if (worker.mcpGeneration !== acpGeneration) {
+      this.hostDiagnostic("mcp", "mcp_start_failed", diagnostic);
+      return false;
+    }
+    worker.warmedSessions.set(sessionId, acpGeneration);
+    this.hostDiagnostic("mcp", "mcp_warmed", diagnostic);
+    return true;
   }
 
   private async ensureSession(
     acpClient: AntigravityAcpProcess,
     composerId: string,
     workspace: SessionWorkspace,
-    stored?: CursorAcpSessionRecord,
+    stored: CursorAcpSessionRecord | undefined,
+    signal: AbortSignal,
+    loadedSessionId?: string,
   ): Promise<{ sessionId: string; isNew: boolean }> {
     const { cwd, roots } = workspace;
-    if (stored && samePath(stored.cwd, cwd) && stored.workspaceIdentity === workspaceIdentity(workspace)) {
+    signal.throwIfAborted();
+    if (stored) {
+      if (loadedSessionId === stored.sessionId) return { sessionId: stored.sessionId, isNew: false };
       try {
         await acpClient.loadSession(stored.sessionId, cwd, roots);
         return { sessionId: stored.sessionId, isNew: false };
       } catch (error) {
-        this.output.appendLine(`Stored Antigravity session could not be resumed; creating a new session: ${safeError(error)}`);
+        signal.throwIfAborted();
+        this.hostDiagnostic("acp", "acp_session_restore_failed", {
+          conversationId: composerId, sessionId: stored.sessionId, acpGeneration: acpClient.getGeneration(),
+        });
         await this.sessions.delete(composerId);
       }
     }
+    signal.throwIfAborted();
     const created = await acpClient.createSession(cwd, roots);
     return { sessionId: created.sessionId, isNew: true };
   }
@@ -1121,10 +1296,21 @@ export class AntigravityGateway {
     }
   }
 
+  private cancelRun(run: ActiveRun): void {
+    if (run.cancelled) return;
+    run.cancelled = true;
+    run.cancelController.abort();
+    for (const pending of run.pendingHostTools.values()) pending.reject(new Error("Cursor turn cancelled."));
+    run.pendingHostTools.clear();
+    // Invalidate the old MCP subprocess credential before any later turn can bind.
+    if (run.delegatedHostTools) run.acp.dispose();
+    else void run.acp.cancel(run.sessionId).catch(() => undefined);
+  }
+
   private acceptHostToolResult(runId: string, body: Record<string, any>): boolean {
     const active = this.activeRuns.get(runId);
     const callId = typeof body.callId === "string" ? body.callId : "";
-    if (!active || !callId) return false;
+    if (!active || active.cancelController.signal.aborted || !callId) return false;
     const pending = active.pendingHostTools.get(callId);
     if (!pending) return false;
     active.pendingHostTools.delete(callId);

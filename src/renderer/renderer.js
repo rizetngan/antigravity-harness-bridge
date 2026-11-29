@@ -663,28 +663,39 @@
   function tryNativeType(name) {
     try { return globalThis.__antigravityBridge.nativeType(name); } catch { return undefined; }
   }
-  function findNativeExecutor(turn, resourceName) {
-    const accessor = turn?.resourceAccessor;
-    if (!accessor || typeof accessor.entries !== 'function' || typeof accessor.get !== 'function') return undefined;
+  function findNativeExecutor(accessor, slots, resourceName) {
     const expectedSymbol = Symbol.for('@anysphere/agent-exec/resource/' + resourceName);
-    const matches = [...accessor.entries()].filter(([resource]) =>
+    const matches = slots.filter(([resource]) =>
       resource?.name === resourceName && resource.symbol === expectedSymbol);
     if (matches.length !== 1) return undefined;
-    const executor = accessor.get(matches[0][0]);
-    return typeof executor?.execute === 'function' ? executor : undefined;
+    try {
+      const executor = accessor.get(matches[0][0]);
+      return typeof executor?.execute === 'function' ? executor : undefined;
+    } catch { return undefined; }
   }
   function discoverNativeHostTools(turn, execution) {
-    if (execution.kind !== 'local' || !turn?.ctx) return { tools: [], executors: {}, types: {} };
-    const executors = {
-      read: findNativeExecutor(turn, 'read-executor'),
-      write: findNativeExecutor(turn, 'write-executor'),
-      delete: findNativeExecutor(turn, 'delete-executor'),
-      shell: findNativeExecutor(turn, 'shell-executor'),
-      shellStream: findNativeExecutor(turn, 'shell-stream-executor'),
-      grep: findNativeExecutor(turn, 'grep-executor'),
-      ls: findNativeExecutor(turn, 'ls-executor'),
-      diagnostics: findNativeExecutor(turn, 'diagnostics-executor'),
+    const isLocal = execution.kind === 'local';
+    const accessor = turn?.resourceAccessor;
+    const hasResourceAccessor = Boolean(accessor);
+    const resources = {
+      read: 'read-executor',
+      write: 'write-executor',
+      delete: 'delete-executor',
+      shell: 'shell-executor',
+      shellStream: 'shell-stream-executor',
+      grep: 'grep-executor',
+      ls: 'ls-executor',
+      diagnostics: 'diagnostics-executor',
     };
+    let slots = [];
+    if (isLocal && typeof accessor?.entries === 'function') {
+      try { slots = [...accessor.entries()]; } catch {}
+    }
+    const providerPresent = Object.values(resources).some(name =>
+      slots.some(([resource]) => resource?.name === name &&
+        resource.symbol === Symbol.for('@anysphere/agent-exec/resource/' + name)));
+    const executors = Object.fromEntries(Object.entries(resources).map(([key, name]) =>
+      [key, turn?.ctx ? findNativeExecutor(accessor, slots, name) : undefined]));
     const types = {
       ReadArgs: tryNativeType('ReadArgs'),
       WriteArgs: tryNativeType('WriteArgs'),
@@ -703,7 +714,15 @@
     if (executors.grep && types.GrepArgs) tools.push('grep_search');
     if (executors.ls && types.LsArgs) tools.push('list_directory');
     if (executors.diagnostics && types.DiagnosticsArgs) tools.push('read_lints');
-    return { tools, executors, types };
+    const missingRequired = isLocal ? [
+      !tools.includes('read_file') && 'read_file',
+      !tools.includes('write_file') && !tools.includes('edit_file') && 'write_file/edit_file',
+      !tools.includes('run_terminal_command') && 'run_terminal_command',
+      !tools.includes('list_directory') && 'list_directory',
+    ].filter(Boolean) : [];
+    const missingOptional = isLocal ? ['grep_search', 'read_lints', 'delete_file'].filter(tool => !tools.includes(tool)) : [];
+    const diagnostics = { providerPresent, isLocal, hasResourceAccessor, availableTools: tools, missingRequired, missingOptional };
+    return { tools, executors, types, diagnostics };
   }
   function formatSimpleDiff(beforeText, afterText) {
     const beforeLines = beforeText.split(/\r?\n/);
@@ -1144,6 +1163,19 @@
         if (parsed.case === 'interactionUpdate') await turn.interactionListener.sendUpdate(turn.ctx, parsed.value);
         else throw new Error('Unsupported Antigravity interaction event: ' + parsed.case);
       };
+      const execution = executionContext(turn);
+      const nativeHost = discoverNativeHostTools(turn, execution);
+      const diagnostics = nativeHost.diagnostics;
+      const nativeError = diagnostics.isLocal && diagnostics.hasResourceAccessor && diagnostics.missingRequired.length
+        ? (diagnostics.providerPresent ? 'native_executors_missing' : 'provider_unregistered') : undefined;
+      trace('Cursor native host tools', {
+        stage: 'native_discovery', reason: nativeError || (diagnostics.isLocal ? 'native_tools_ready' : execution.kind),
+        conversationId: typeof turn.conversationId === 'string' ? turn.conversationId.slice(0, 12) : null,
+        sessionId: null, bindingId: null, acpGeneration: null, tool: null, ...diagnostics,
+      });
+      if (nativeError) {
+        throw new Error(nativeError + ': Cursor native executors are unavailable. Missing: ' + diagnostics.missingRequired.join(', ') + '.');
+      }
       const catalog = await getTurnCatalogue();
       const history = await readVisibleHistory(turn);
       const first = sanitizeRun({ runRequest: run }, catalog.models || []);
@@ -1159,8 +1191,6 @@
       const model = resolveModelSelection(first.runRequest.requestedModel.modelId, catalog.models).model;
       const images = await readImages(attachmentSources(user, model),
         turn.blobStore.getBlob && (blobId => turn.blobStore.getBlob(turn.ctx, decodeBytes(blobId))));
-      const execution = executionContext(turn);
-      const nativeHost = discoverNativeHostTools(turn, execution);
       trace('ACP strategy turn', { modelId: first.runRequest.requestedModel.modelId, nativeTools: nativeHost.tools });
       turn.runOptions?.onNetworkPhaseStart?.();
       const response = await call('/sessions/' + id + '/start', {
@@ -1168,7 +1198,7 @@
         ...(images.length ? { images } : {}),
         history,
         execution,
-        ...(nativeHost.tools.length ? { hostCapabilities: { nativeTools: nativeHost.tools } } : {}),
+        hostCapabilities: { nativeTools: nativeHost.tools, ...diagnostics },
       }, controller.signal);
       turn.runOptions?.onHeader?.(new Headers());
       for await (const item of ndjson(response)) {
@@ -1221,7 +1251,7 @@
     }
   }
   globalThis.__antigravityBridge = {
-    version: 23,
+    version: 24,
     isProviderActive: () => providerActive,
     filterVisibleModels,
     preferredVisibleIds,

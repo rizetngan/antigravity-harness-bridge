@@ -19,6 +19,7 @@ if (configPath) {
 
 const endpoint = fileConfig.endpoint || process.env.ANTIGRAVITY_HOST_TOOL_ENDPOINT || "";
 const token = fileConfig.token || process.env.ANTIGRAVITY_HOST_TOOL_TOKEN || "";
+const turnScoped = fileConfig.turnScoped === true;
 const rawTools = Array.isArray(fileConfig.tools)
   ? fileConfig.tools
   : (process.env.ANTIGRAVITY_HOST_TOOLS || "").split(",");
@@ -164,6 +165,14 @@ function reply(id, payload) {
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, ...payload }) + "\n");
 }
 
+async function workerRequest(suffix = "", options = {}) {
+  return fetch(endpoint + suffix, {
+    ...options,
+    headers: { ...options.headers, authorization: "Bearer " + token },
+    signal: AbortSignal.timeout(options.method === "POST" && suffix === "" ? 600_000 : 10_000),
+  });
+}
+
 async function handleToolCall(name, args) {
   if (!exposedNames.has(name)) {
     return { isError: true, content: [{ type: "text", text: `Host tool "${name}" is not enabled for this Cursor session.` }] };
@@ -172,14 +181,19 @@ async function handleToolCall(name, args) {
     return { isError: true, content: [{ type: "text", text: "Cursor host tool bridge endpoint is not configured." }] };
   }
   try {
-    const response = await fetch(endpoint, {
+    const headers = { "content-type": "application/json" };
+    if (turnScoped) {
+      const active = await workerRequest();
+      const { bindingId } = await active.json().catch(() => ({}));
+      if (!active.ok || !bindingId) {
+        return { isError: true, content: [{ type: "text", text: "binding_expired: No active Cursor turn." }] };
+      }
+      headers["x-antigravity-turn-binding"] = bindingId;
+    }
+    const response = await workerRequest("", {
       method: "POST",
-      headers: {
-        authorization: "Bearer " + token,
-        "content-type": "application/json",
-      },
+      headers,
       body: JSON.stringify({ tool: name, args: args && typeof args === "object" ? args : {} }),
-      signal: AbortSignal.timeout(600_000),
     });
     const body = await response.json().catch(() => ({}));
     if (!response.ok || body.ok !== true) {
@@ -221,13 +235,23 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
       reply(req.id, { result: {} });
       break;
     case "tools/list":
+      if (turnScoped) {
+        const ready = await workerRequest("/ready", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ tools: [...exposedNames] }),
+        }).catch(() => undefined);
+        if (!ready?.ok) {
+          reply(req.id, { error: { code: -32603, message: "mcp_start_failed: Cursor host tool bridge could not register its tools." } });
+          break;
+        }
+      }
       reply(req.id, { result: { tools: exposedTools } });
       break;
     case "tools/call": {
       const name = typeof req.params?.name === "string" ? req.params.name : "";
       const args = req.params?.arguments;
-      const result = await handleToolCall(name, args);
-      reply(req.id, { result });
+      void handleToolCall(name, args).then((result) => reply(req.id, { result }));
       break;
     }
     default:
