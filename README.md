@@ -31,9 +31,9 @@ Antigravity Agent Bridge is a native Cursor adapter built around Google's offici
 
 ## Download
 
-**V1.4.0 stable** · Windows x64 / macOS Apple Silicon
+**V1.4.2 stable** · Windows x64 / macOS Apple Silicon
 
-- [Download V1.4.0 VSIX](https://github.com/rizetngan/antigravity-harness-bridge/releases/download/v1.4.0/antigravity-cursor-1.4.0.vsix)
+- [Download V1.4.2 VSIX](https://github.com/rizetngan/antigravity-harness-bridge/releases/download/v1.4.2/antigravity-cursor-1.4.2.vsix)
 - [V1.4.0 release notes](https://github.com/rizetngan/antigravity-harness-bridge/releases/tag/v1.4.0)
 - [All releases](https://github.com/rizetngan/antigravity-harness-bridge/releases)
 
@@ -217,7 +217,7 @@ Before upgrading an older integration, use its Restore Cursor action, install th
 Give this instruction to an agent that can operate the local computer, such as ChatGPT Work, Codex or Claude Code:
 
 ~~~text
-Install Antigravity Agent Bridge V1.4.0 stable:
+Install Antigravity Agent Bridge V1.4.2 stable:
 https://github.com/rizetngan/antigravity-harness-bridge
 
 1. Check OS, CPU architecture, Cursor version and the official Google Antigravity CLI.
@@ -272,3 +272,5 @@ First-party source code is licensed under [MPL-2.0](LICENSE). Original documenta
 ## Updates
 
 The extension checks stable releases after startup and every six hours. Use the **Check for Updates** command for a manual check. Confirm installation of a checksum-verified VSIX. If native integration is active, restore it and restart Cursor first; re-enable it only after compatibility checks in the new version. The extension ID and local credentials are unchanged.
+
+> **Update-enabled v1.4.2**: automatic release checks at startup and every six hours; confirm updates using the platform-specific flow.
