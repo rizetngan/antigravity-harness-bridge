@@ -52,11 +52,6 @@ SHA-256：以 GitHub Release 页面显示的资产摘要为准。
 - 按模型 ID 精确分流：Antigravity 请求进入官方 ACP；Cursor 模型与 Auto 保留 Cursor 原生执行链。
 - 不静默回退到 Cursor 计费模型。上游模型不可用时明确报错。
 
-<p align="center">
-<img src="docs/images/v140-native-picker-badges.webp" width="380" alt="V1.4.0 Cursor 原生模型选择器，模型名称清晰，Antigravity 来源徽章独立显示">
-<br><sub><strong>V1.4.0 · 原生模型选择器</strong> Gemini 4 系列优先置顶，模型名称保留 Thinking 深度，Antigravity 以独立原生徽章呈现。</sub>
-</p>
-
 ### 2. 保留 Cursor 原生 Agent 工具体验
 
 Antigravity 不只是把回答文本送回 Cursor。支持的工具操作会交由发起当前对话的 Cursor 原生执行上下文处理：
