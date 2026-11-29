@@ -18,3 +18,5 @@ releases/**
 !docs/
 !docs/images/
 !docs/images/*.jpg
+!docs/images/*.png
+!docs/images/*.webp

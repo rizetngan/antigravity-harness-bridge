@@ -17,7 +17,7 @@ English · [简体中文](README.zh-CN.md)
 </div>
 
 <p align="center">
-<img src="docs/images/v140-readme-hero.svg" width="100%" alt="Antigravity Agent Bridge v1.4.0 architecture: Cursor native Agent connected to the official Antigravity CLI through ACP">
+<img src="docs/images/v140-readme-hero.png" width="100%" alt="Antigravity Agent Bridge v1.4.0 architecture: Cursor native Agent connected to the official Antigravity CLI through ACP">
 </p>
 
 <p align="center">
@@ -31,9 +31,9 @@ Antigravity Agent Bridge is a native Cursor adapter built around Google's offici
 
 ## Download
 
-**V1.4.2 stable** · Windows x64 / macOS Apple Silicon
+**V1.4.3 stable** · Windows x64 / macOS Apple Silicon
 
-- [Download V1.4.2 VSIX](https://github.com/rizetngan/antigravity-harness-bridge/releases/download/v1.4.2/antigravity-cursor-1.4.2.vsix)
+- [Download V1.4.3 VSIX](https://github.com/rizetngan/antigravity-harness-bridge/releases/download/v1.4.3/antigravity-cursor-1.4.3.vsix)
 - [V1.4.0 release notes](https://github.com/rizetngan/antigravity-harness-bridge/releases/tag/v1.4.0)
 - [All releases](https://github.com/rizetngan/antigravity-harness-bridge/releases)
 
@@ -217,7 +217,7 @@ Before upgrading an older integration, use its Restore Cursor action, install th
 Give this instruction to an agent that can operate the local computer, such as ChatGPT Work, Codex or Claude Code:
 
 ~~~text
-Install Antigravity Agent Bridge V1.4.2 stable:
+Install Antigravity Agent Bridge V1.4.3 stable:
 https://github.com/rizetngan/antigravity-harness-bridge
 
 1. Check OS, CPU architecture, Cursor version and the official Google Antigravity CLI.
@@ -273,4 +273,4 @@ First-party source code is licensed under [MPL-2.0](LICENSE). Original documenta
 
 The extension checks stable releases after startup and every six hours. Use the **Check for Updates** command for a manual check. Confirm installation of a checksum-verified VSIX. If native integration is active, restore it and restart Cursor first; re-enable it only after compatibility checks in the new version. The extension ID and local credentials are unchanged.
 
-> **Update-enabled v1.4.2**: automatic release checks at startup and every six hours; confirm updates using the platform-specific flow.
+> **Update-enabled v1.4.3**: automatic release checks at startup and every six hours; confirm updates using the platform-specific flow.

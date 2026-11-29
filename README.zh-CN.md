@@ -17,7 +17,7 @@
 </div>
 
 <p align="center">
-<img src="docs/images/v140-readme-hero.svg" width="100%" alt="Antigravity Agent Bridge v1.4.0 架构：Cursor 原生 Agent 通过 ACP 连接 Google 官方 Antigravity CLI">
+<img src="docs/images/v140-readme-hero.png" width="100%" alt="Antigravity Agent Bridge v1.4.0 架构：Cursor 原生 Agent 通过 ACP 连接 Google 官方 Antigravity CLI">
 </p>
 
 <p align="center">
@@ -33,8 +33,8 @@ Antigravity Agent Bridge 是一个基于 Google 官方 Antigravity CLI 与 Agent
 
 **V1.4.0 正式版** · Windows x64 / macOS Apple Silicon
 
-- [下载 V1.4.2 VSIX](https://github.com/rizetngan/antigravity-harness-bridge/releases/download/v1.4.2/antigravity-cursor-1.4.2.vsix)
-- [V1.4.2 发布说明](https://github.com/rizetngan/antigravity-harness-bridge/releases/tag/v1.4.2)
+- [下载 V1.4.3 VSIX](https://github.com/rizetngan/antigravity-harness-bridge/releases/download/v1.4.3/antigravity-cursor-1.4.3.vsix)
+- [V1.4.3 发布说明](https://github.com/rizetngan/antigravity-harness-bridge/releases/tag/v1.4.3)
 - [全部版本](https://github.com/rizetngan/antigravity-harness-bridge/releases)
 
 SHA-256：以 GitHub Release 页面显示的资产摘要为准。
@@ -268,4 +268,4 @@ npm run package:vsix
 
 本项目原创软件源代码采用 [MPL-2.0](LICENSE)。原创文档文字与示意图采用 [CC BY 4.0](CONTENT-LICENSE)。产品实机截图、标识、商标及第三方材料不在该内容授权范围内，仍归各自权利人所有。随扩展打包的运行时依赖见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。本次授权自当前源码修订起生效，不追溯改变此前发布版本的授权状态。
 
-> **?????? v1.4.2**???????? 6 ??????????????????????
+> **?????? v1.4.3**???????? 6 ??????????????????????
