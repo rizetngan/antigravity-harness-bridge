@@ -52,11 +52,6 @@ The adapter requires Cursor and the separately installed [official Google Antigr
 - Strict model-ID routing: Antigravity turns use official ACP; Cursor models and Auto retain Cursor's native execution route.
 - No silent fallback to a Cursor-billed model. Unavailable upstream models produce a visible error.
 
-<p align="center">
-<img src="docs/images/v140-native-picker-badges.webp" width="380" alt="V1.4.0 Cursor native model picker with clean model names and separate Antigravity source badges">
-<br><sub><strong>V1.4.0 · Native model picker</strong> — Gemini 4 models appear first, Thinking depth stays visible, and Antigravity is identified by a separate native badge.</sub>
-</p>
-
 ### 2. Keep Cursor's native Agent tools and approvals
 
 Antigravity does more than return assistant text. Supported tool operations are delegated to the originating Cursor native execution context:
