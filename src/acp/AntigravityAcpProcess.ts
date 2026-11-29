@@ -60,11 +60,20 @@ export interface AntigravityCatalogue {
 
 export interface AntigravityAcpOptions {
   cwd?: string;
+  dataDirectories?: { appData: string; gemini?: string };
   agentName?: string;
   clientCapabilities?: Record<string, any>;
 }
 
+export interface AcpExit {
+  generation: number;
+  reason: "exited" | "disposed" | "start_failed" | "connection_closed";
+}
+
 export class AntigravityAcpProcess {
+  private generation = 0;
+  private starting?: Promise<InitializeResponse>;
+  private readonly exitListeners = new Set<(event: AcpExit) => void>();
   private child?: ChildProcessWithoutNullStreams;
   private connection?: ClientConnection;
   private initialized?: InitializeResponse;
@@ -78,13 +87,43 @@ export class AntigravityAcpProcess {
     this.options = options;
   }
 
-  async start(): Promise<InitializeResponse> {
-    if (this.connection && this.initialized) return this.initialized;
+  start(): Promise<InitializeResponse> {
+    if (this.starting) return this.starting;
+    if (this.initialized) return Promise.resolve(this.initialized);
+    const starting = this.spawnAndInitialize().finally(() => {
+      if (this.starting === starting) this.starting = undefined;
+    });
+    this.starting = starting;
+    return starting;
+  }
 
+  getGeneration(): number {
+    return this.generation;
+  }
+
+  isRunning(generation = this.generation): boolean {
+    return this.generation === generation && this.initialized !== undefined;
+  }
+
+  getProcessId(): number | undefined {
+    return this.child?.pid;
+  }
+
+  onExit(listener: (event: AcpExit) => void): () => void {
+    this.exitListeners.add(listener);
+    return () => this.exitListeners.delete(listener);
+  }
+
+  private async spawnAndInitialize(): Promise<InitializeResponse> {
     const executable = this.resolveExecutable();
     const args = this.options.agentName
       ? ["acp", "--agent", this.options.agentName, "--disable-telemetry"]
       : ["acp", "--disable-telemetry"];
+    if (this.options.dataDirectories) {
+      const { appData, gemini } = this.options.dataDirectories;
+      args.push("--app-data-dir", appData);
+      if (gemini) args.push("--gemini-dir", gemini);
+    }
     const child = spawn(executable, args, {
       cwd: this.options.cwd ?? homedir(),
       stdio: ["pipe", "pipe", "pipe"],
@@ -92,49 +131,51 @@ export class AntigravityAcpProcess {
       windowsHide: true,
     });
     this.child = child;
+    // Node assigns a PID only when it actually spawned a process.
+    if (child.pid !== undefined) this.generation += 1;
+    this.stderrTail = "";
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk: string) => {
-      this.stderrTail = (this.stderrTail + chunk).slice(-8000);
+      if (this.child === child) this.stderrTail = (this.stderrTail + chunk).slice(-8000);
     });
-
-    await new Promise<void>((resolve, reject) => {
-      child.once("spawn", resolve);
-      child.once("error", reject);
-    });
-
-    const app = client({ name: "Antigravity for Cursor" });
-    this.clientHandlers?.register(app);
-    app.onNotification("session/update", ({ params }) => {
-      for (const listener of this.updateListeners) listener(params);
-    });
-
-    const stream = ndJsonStream(
-      Writable.toWeb(child.stdin) as WritableStream<Uint8Array>,
-      Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
-    );
-    const connection = app.connect(stream);
-    this.connection = connection;
+    child.once("exit", () => this.disconnect(child, "exited"));
 
     try {
-      this.initialized = await connection.agent.request("initialize", {
+      await new Promise<void>((resolve, reject) => {
+        child.once("spawn", resolve);
+        child.on("error", reject);
+      });
+      if (this.child !== child) throw new Error("Antigravity ACP exited before initialization.");
+
+      const app = client({ name: "Antigravity for Cursor" });
+      this.clientHandlers?.register(app);
+      app.onNotification("session/update", ({ params }) => {
+        if (this.child === child) {
+          for (const listener of this.updateListeners) listener(params);
+        }
+      });
+
+      const stream = ndJsonStream(
+        Writable.toWeb(child.stdin) as WritableStream<Uint8Array>,
+        Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
+      );
+      const connection = app.connect(stream);
+      this.connection = connection;
+      void connection.closed.then(() => this.disconnect(child, "connection_closed"));
+
+      const initialized = await connection.agent.request("initialize", {
         protocolVersion: PROTOCOL_VERSION,
-        clientInfo: { name: "antigravity-cursor", version: "1.4.0" },
+        clientInfo: { name: "antigravity-cursor", version: "1.4.1" },
         clientCapabilities: this.options.clientCapabilities ?? {
           fs: { readTextFile: true, writeTextFile: true },
           terminal: true,
         },
-      });
-      child.once("exit", () => {
-        connection.close();
-        if (this.connection === connection) {
-          this.connection = undefined;
-          this.initialized = undefined;
-          this.child = undefined;
-        }
-      });
-      return this.initialized;
+      }) as InitializeResponse;
+      if (this.child !== child) throw new Error("Antigravity ACP exited during initialization.");
+      this.initialized = initialized;
+      return initialized;
     } catch (error) {
-      this.dispose();
+      this.disconnect(child, "start_failed");
       throw error;
     }
   }
@@ -192,20 +233,24 @@ export class AntigravityAcpProcess {
   }
 
   async createSession(cwd: string, roots: readonly string[] = [], mcpServers: readonly McpServer[] = []): Promise<AntigravityNewSessionResponse> {
-    const response = await this.requireConnection().agent.request("session/new", {
+    const connection = this.requireConnection();
+    const response = await connection.agent.request("session/new", {
       cwd,
       mcpServers: [...mcpServers],
     }) as AntigravityNewSessionResponse;
+    if (this.connection !== connection) throw new Error("Antigravity ACP connection changed.");
     this.clientHandlers?.registerSession?.(response.sessionId, roots);
     return response;
   }
 
   async loadSession(sessionId: string, cwd: string, roots: readonly string[] = [], mcpServers: readonly McpServer[] = []) {
-    const response = await this.requireConnection().agent.request("session/load", {
+    const connection = this.requireConnection();
+    const response = await connection.agent.request("session/load", {
       sessionId,
       cwd,
       mcpServers: [...mcpServers],
     });
+    if (this.connection !== connection) throw new Error("Antigravity ACP connection changed.");
     this.clientHandlers?.registerSession?.(sessionId, roots);
     return response;
   }
@@ -218,7 +263,7 @@ export class AntigravityAcpProcess {
     });
   }
 
-  prompt(sessionId: string, prompt: string | ContentBlock[]) {
+  async prompt(sessionId: string, prompt: string | ContentBlock[]) {
     const blocks: ContentBlock[] = typeof prompt === "string"
       ? [{ type: "text", text: prompt }]
       : prompt;
@@ -228,7 +273,7 @@ export class AntigravityAcpProcess {
     });
   }
 
-  cancel(sessionId: string): Promise<void> {
+  async cancel(sessionId: string): Promise<void> {
     return this.requireConnection().agent.notify("session/cancel", { sessionId });
   }
 
@@ -241,12 +286,22 @@ export class AntigravityAcpProcess {
   }
 
   dispose(): void {
-    this.connection?.close();
+    if (this.child) this.disconnect(this.child, "disposed");
+  }
+
+  private disconnect(child: ChildProcessWithoutNullStreams, reason: AcpExit["reason"]): void {
+    if (this.child !== child) return;
+    const connection = this.connection;
+    this.child = undefined;
     this.connection = undefined;
     this.initialized = undefined;
-    this.child?.kill("SIGTERM");
-    this.child = undefined;
+    this.starting = undefined;
+    connection?.close();
+    if (child.pid !== undefined && reason !== "exited") child.kill("SIGTERM");
     this.clientHandlers?.dispose?.();
+    if (child.pid !== undefined) {
+      for (const listener of this.exitListeners) listener({ generation: this.generation, reason });
+    }
   }
 
   private requireConnection(): ClientConnection {

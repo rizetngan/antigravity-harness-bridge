@@ -356,9 +356,17 @@ test("legacy protobuf decoders may ignore the Antigravity badge while retaining 
   assert.equal(models[0].modelPickerBadges, undefined);
 });
 
+function nativeAccessor(options, names = ["read-executor", "write-executor", "shell-executor", "ls-executor"]) {
+  const resources = new Map(names.map(name => [
+    { name, symbol: Symbol.for("@anysphere/agent-exec/resource/" + name) },
+    { execute: () => assert.fail("Workspace-routing fixture should not execute tools") },
+  ]));
+  return { agentHostSessionOptionsBase: options, entries: () => resources.entries(), get: slot => resources.get(slot) };
+}
+
 test("forwards current native roots, not history, main repo, permissions or host window",async()=>{
  const t=setup();
- t.turn.resourceAccessor={agentHostSessionOptionsBase:{__agLocalExecution:true,workspacePaths:["D:/Worktree","D:/Second"],worktreeMainPath:"D:/Main",owningProject:{projectAgentId:"a"},getPermissions(){throw Error("must not invoke or export permission callback")}}};
+ t.turn.resourceAccessor=nativeAccessor({__agLocalExecution:true,workspacePaths:["D:/Worktree","D:/Second"],worktreeMainPath:"D:/Main",owningProject:{projectAgentId:"a"},getPermissions(){throw Error("must not invoke or export permission callback")}});
  t.turn.conversationState.previousWorkspaceUris=["file:///D:/Other"];
  await t.strategy.executeTurn(t.turn);
  const body=t.requests.find(r=>r.url.endsWith("/start")).body;
@@ -375,8 +383,37 @@ test("each native turn supplies its own roots, including empty, remote and unkno
    [{workspacePaths:["D:/A"]},{kind:"unknown"}],
    [undefined,{kind:"unknown"}],
  ]){
-   t.turn.resourceAccessor={agentHostSessionOptionsBase:options};
+   t.turn.resourceAccessor=nativeAccessor(options);
    await t.strategy.executeTurn(t.turn);
    assert.deepEqual(t.requests.filter(r=>r.url.endsWith("/start")).at(-1).body.execution,expected);
  }
+});
+
+test("verified local native turns report unregistered or missing executors before making a request", async () => {
+  const options = { __agLocalExecution: true, workspacePaths: ["D:/A"] };
+  for (const [names, expected] of [
+    [[], /provider_unregistered.*read_file, write_file\/edit_file, run_terminal_command, list_directory/],
+    [["read-executor", "write-executor", "ls-executor"], /native_executors_missing.*run_terminal_command/],
+  ]) {
+    const t = setup();
+    t.turn.resourceAccessor = nativeAccessor(options, names);
+    await assert.rejects(t.strategy.executeTurn(t.turn), expected);
+    assert.equal(t.requests.some(r => r.url.endsWith("/start")), false);
+  }
+});
+
+test("empty and remote Cursor windows advertise chat-only capabilities even with executor slots", async () => {
+  for (const options of [
+    { __agLocalExecution: false, workspacePaths: ["D:/Remote"] },
+    { __agLocalExecution: true, workspacePaths: [] },
+  ]) {
+    const t = setup();
+    t.turn.resourceAccessor = nativeAccessor(options);
+    await t.strategy.executeTurn(t.turn);
+    const { hostCapabilities } = t.requests.find(r => r.url.endsWith("/start")).body;
+    assert.deepEqual(hostCapabilities, {
+      nativeTools: [], providerPresent: false, isLocal: false, hasResourceAccessor: true,
+      availableTools: [], missingRequired: [], missingOptional: [],
+    });
+  }
 });
